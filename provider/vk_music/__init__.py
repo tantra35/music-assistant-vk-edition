@@ -10,6 +10,7 @@ vendored vkpymusic fork: vendor/.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING
 
@@ -17,16 +18,29 @@ from music_assistant.models.music_provider import MusicProvider
 from music_assistant_models.errors import LoginFailed, SetupFailedError
 from music_assistant_models.media_items import ProviderMapping
 
+from .auth import VK_CLIENT_SECRET, VK_ID_CLIENT_ID
 from .books_podcasts import BooksPodcastsMixin
 from .catalog import CatalogBrowseMixin
-from .constants import CONF_TOKEN, CONF_USER_AGENT, SUPPORTED_FEATURES
+from .constants import (
+    CONF_EXCHANGE_TOKEN,
+    CONF_TOKEN,
+    CONF_USER_AGENT,
+    SUPPORTED_FEATURES,
+    VK_AUTH_ERROR_CODES,
+)
 from .media import MediaApiMixin
 from .parsers import MediaParsersMixin
 from .recommendations import RecommendationsMixin
 from .search import SearchMixin
 from .streaming import StreamingMixin
 from .vendor.vkpymusic import Service
+from .vendor.vkpymusic.vk_api import VkApiException
 from .vendor.vkpymusic.vk_api.vk_api_extensions import make_request_async
+
+# Re-mint the emergency exchange token daily while the access token works;
+# auth.getExchangeToken needs a valid token, so the credential must exist
+# BEFORE the token dies.
+_EXCHANGE_REFRESH_INTERVAL = 24 * 3600
 
 if TYPE_CHECKING:
     from music_assistant import MusicAssistant
@@ -75,6 +89,11 @@ class VKMusicProvider(
         if not token or not user_agent:
             raise LoginFailed("VK access token and User-Agent are required")
         self._service = Service(user_agent=user_agent, token=token)
+        # Long-lived credential for auth.refreshTokens; minted while the
+        # access token is valid and kept in provider config, so an expired
+        # access token can be rotated without a new interactive login.
+        self._exchange_token = str(self.get_setup_value(CONF_EXCHANGE_TOKEN) or "")
+        self._exchange_keeper_task: asyncio.Task | None = None
         # book_id -> raw audiobook dict (with chapters), refreshed on each
         # browse of a section containing audio_books blocks
         self._book_cache: dict[str, dict] = {}
@@ -88,6 +107,15 @@ class VKMusicProvider(
         # urls are signed and expire, so get_stream_details refreshes stale
         # entries before playback
         self._chapter_cache: dict[str, tuple[str, int, str, float]] = {}
+        # keep an emergency exchange token around for future rotations
+        self._exchange_keeper_task = asyncio.create_task(
+            self._exchange_token_keeper()
+        )
+        if not self._exchange_token:
+            try:
+                await self._mint_exchange_token()
+            except Exception as err:
+                self.logger.warning("Could not mint exchange token: %s", err)
         try:
             valid = await self._service.is_token_valid_async()
         except Exception as err:
@@ -95,7 +123,76 @@ class VKMusicProvider(
                 f"Could not validate VK credentials ({type(err).__name__})"
             ) from err
         if not valid:
-            raise LoginFailed("VK access token is invalid or expired")
+            # A stored exchange token can still rescue the session even when
+            # the access token is dead (auth.refreshTokens needs no access
+            # token), so try the rotation before failing the setup.
+            if not await self._rotate_token():
+                raise LoginFailed("VK access token is invalid or expired")
+
+    async def unload(self, is_removed: bool = False) -> None:
+        """Stop the background exchange-token keeper."""
+        if self._exchange_keeper_task:
+            self._exchange_keeper_task.cancel()
+            self._exchange_keeper_task = None
+        await super().unload(is_removed)
+
+    async def _exchange_token_keeper(self) -> None:
+        """Keep a fresh exchange token around while the access token works.
+
+        auth.getExchangeToken needs a valid access token, so the emergency
+        credential must be minted in advance; this task re-mints it daily
+        (multiple exchange tokens coexist server-side, minting never
+        invalidates the access token).
+        """
+        while True:
+            try:
+                await asyncio.sleep(_EXCHANGE_REFRESH_INTERVAL)
+                await self._mint_exchange_token()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # never let the keeper die
+                self.logger.debug("Exchange-token keeper skipped: %s", err)
+
+    async def _mint_exchange_token(self) -> None:
+        """Mint an exchange token with the (still valid) access token."""
+        exchange = await self._service.get_exchange_token_async()
+        if not exchange:
+            return
+        self._exchange_token = exchange
+        # setup_data is the encrypted store the setup flow also uses;
+        # get_setup_value transparently reads it back
+        self._update_setup_data(CONF_EXCHANGE_TOKEN, exchange)
+
+    async def _rotate_token(self) -> bool:
+        """Swap the access token for a fresh one via auth.refreshTokens.
+
+        Uses the stored exchange token and needs no valid access token, so it
+        works reactively after VK has expired the current one. Returns True
+        and persists the new token on success.
+        """
+        if not self._exchange_token:
+            return False
+        self.logger.info("VK token expired, rotating via auth.refreshTokens")
+        try:
+            new_token = await self._service.refresh_tokens_async(
+                self._exchange_token,
+                int(VK_ID_CLIENT_ID),
+                VK_CLIENT_SECRET,
+            )
+        except VkApiException as err:
+            self.logger.error("Token rotation failed: VK error %s", err.error_code)
+            return False
+        except Exception as err:
+            self.logger.error("Token rotation failed: %s", type(err).__name__)
+            return False
+        if not new_token:
+            self.logger.error("Token rotation returned no token")
+            return False
+        self._service.update_token(new_token)
+        self.logger.info("VK token rotated successfully")
+        # persist so the rotation survives restarts (encrypted setup_data)
+        self._update_setup_data(CONF_TOKEN, new_token)
+        return True
 
     def _mapping(self, item_id: str) -> set[ProviderMapping]:
         return {

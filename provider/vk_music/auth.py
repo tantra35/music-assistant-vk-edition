@@ -4,9 +4,9 @@ Legacy oauth.vk.com password-grant tokens (the previous interactive flow)
 are served by VK as a legacy surface: the catalog method family
 (catalog.getAudio / getSection / getBlockItems) answers them with
 'Access denied'. The only catalog-capable token comes from the VK ID
-OAuth2 flow used by the VK Music Android app itself (reversed from
-com.uma.musicvk): PKCE + authorization code on oauth.vk.ru, token
-exchange on oauth.vk.ru/token, v=5.193, API host api.vk.ru.
+OAuth2 flow used by the VK Music Android app: PKCE + authorization
+code on oauth.vk.ru, token exchange on oauth.vk.ru/token, v=5.193,
+API host api.vk.ru.
 
 Music Assistant hosts have no browser, so the setup flow shows the login
 URL for the user's own browser and asks them to paste the final redirect
@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import aiohttp
 
 VK_ID_CLIENT_ID = "51778446"
-VK_CLIENT_SECRET = "0MXTzxxS9D8rsEhBulsq"  # com.vk.sdk.CLIENT_SECRET (APK manifest)
+VK_CLIENT_SECRET = "0MXTzxxS9D8rsEhBulsq"  # VK Music app client secret
 VK_ID_AUTHORIZE_URL = "https://oauth.vk.ru/authorize"
 VK_APP_REDIRECT = "vk51778446://vk.ru/blank.html"
 VK_SCOPE = "audio%20vkid.personal_info"

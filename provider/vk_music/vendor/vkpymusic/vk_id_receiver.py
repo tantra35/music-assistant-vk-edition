@@ -8,8 +8,8 @@ catalog.getSection, catalog.getBlockItems) answers them with
 sessions is disabled and MAX OTP is rejected there.
 
 The only way to get a catalog-capable token is the VK ID OAuth2 flow that
-the VK Music Android app itself uses (reversed from com.uma.musicvk):
-client_id 51778446 (+ client_secret from the app manifest), PKCE,
+the VK Music Android app itself uses: client_id 51778446 (+ app client
+secret), PKCE,
 authorize on oauth.vk.ru/authorize, token exchange on oauth.vk.ru/token,
 redirect_uri https://api.vk.ru/blank.html, v=5.193, API host api.vk.ru.
 
@@ -32,7 +32,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 from curl_cffi import requests as curl_requests
 
 VK_ID_CLIENT_ID = "51778446"
-VK_CLIENT_SECRET = "0MXTzxxS9D8rsEhBulsq"  # com.vk.sdk.CLIENT_SECRET (APK manifest)
+VK_CLIENT_SECRET = "0MXTzxxS9D8rsEhBulsq"  # VK Music app client secret
 VK_ID_AUTHORIZE_URL = "https://oauth.vk.ru/authorize"
 VK_ID_TOKEN_URL = "https://oauth.vk.ru/token"
 VK_ID_REDIRECT = "vk51778446://vk.ru/blank.html"

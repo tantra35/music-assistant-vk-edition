@@ -876,6 +876,144 @@ class Service:
         self.logger.info(f"Found {len(songs)} recent songs")
         return songs
 
+    # Token rotation section (auth.getExchangeToken with the current
+    # access token, then auth.refreshTokens with client_id/secret
+    # + exchange token)
+
+    def update_token(self, token: str) -> None:
+        """
+        Replace the stored access token (e.g. after auth.refreshTokens).
+
+        Args:
+            token (str): New access token.
+        """
+        self.__token = token
+
+    def get_exchange_token(self) -> Optional[str]:
+        """
+        Mint an exchange token, authorized by the current access token.
+
+        Returns:
+            Optional[str]: The common_token exchange string, None if absent.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_from_base_request(
+            method="get",
+            # v=5.193 pin: on 5.131 this method answers in a legacy shape
+            # ({token}) instead of users_exchange_tokens/common_token
+            url="auth.getExchangeToken",
+            params={"v": "5.193"},
+        )
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = make_request(request)
+        data = response.data if isinstance(response.data, dict) else {}
+        tokens = data.get("users_exchange_tokens") or []
+        return tokens[0].get("common_token") if tokens else None
+
+    async def get_exchange_token_async(self) -> Optional[str]:
+        """
+        Mint an exchange token, authorized by the current access token (async).
+
+        Returns:
+            Optional[str]: The common_token exchange string, None if absent.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_from_base_request(
+            method="get",
+            # v=5.193 pin: on 5.131 this method answers in a legacy shape
+            # ({token}) instead of users_exchange_tokens/common_token
+            url="auth.getExchangeToken",
+            params={"v": "5.193"},
+        )
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = await make_request_async(request)
+        data = response.data if isinstance(response.data, dict) else {}
+        tokens = data.get("users_exchange_tokens") or []
+        return tokens[0].get("common_token") if tokens else None
+
+    def refresh_tokens(
+        self, exchange_token: str, client_id: int, client_secret: str
+    ) -> Optional[str]:
+        """
+        Rotate the access token via auth.refreshTokens.
+
+        Does NOT need the current access token (a stored exchange token is
+        enough) and does NOT send device_id.
+
+        Args:
+            exchange_token (str): Exchange token minted by getExchangeToken.
+            client_id (int): VK app id the original token was issued to.
+            client_secret (str): Secret of that app.
+
+        Returns:
+            Optional[str]: The new access token, None on empty success list.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_from_base_request(
+            method="get",
+            url="auth.refreshTokens",
+            params={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "exchange_tokens": exchange_token,
+                "scope": "all",
+                "active_index": 0,
+                # v=5.193 pin: modern response shape (success/errors lists)
+                "v": "5.193",
+            },
+        )
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = make_request(request)
+        data = response.data if isinstance(response.data, dict) else {}
+        success = data.get("success") or []
+        if not success:
+            return None
+        return (success[0].get("access_token") or {}).get("token")
+
+    async def refresh_tokens_async(
+        self, exchange_token: str, client_id: int, client_secret: str
+    ) -> Optional[str]:
+        """
+        Rotate the access token via auth.refreshTokens (async).
+
+        Args:
+            exchange_token (str): Exchange token minted by getExchangeToken.
+            client_id (int): VK app id the original token was issued to.
+            client_secret (str): Secret of that app.
+
+        Returns:
+            Optional[str]: The new access token, None on empty success list.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_from_base_request(
+            method="get",
+            url="auth.refreshTokens",
+            params={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "exchange_tokens": exchange_token,
+                "scope": "all",
+                "active_index": 0,
+                # v=5.193 pin: modern response shape (success/errors lists)
+                "v": "5.193",
+            },
+        )
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = await make_request_async(request)
+        data = response.data if isinstance(response.data, dict) else {}
+        success = data.get("success") or []
+        if not success:
+            return None
+        return (success[0].get("access_token") or {}).get("token")
+
     # Catalog browsing section
     def get_catalog(
         self,

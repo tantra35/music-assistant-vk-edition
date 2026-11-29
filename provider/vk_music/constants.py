@@ -7,6 +7,13 @@ from music_assistant_models.enums import ProviderFeature
 
 CONF_TOKEN = "token"
 CONF_USER_AGENT = "user_agent"
+# Long-lived credential minted by auth.getExchangeToken while the access
+# token is still valid; auth.refreshTokens swaps it for a fresh access
+# token even after the current one has expired (see token_refresh notes
+# in __init__.py).
+CONF_EXCHANGE_TOKEN = "exchange_token"
+# VK API errors meaning the access token is no longer valid.
+VK_AUTH_ERROR_CODES = frozenset({5, 28})
 SUPPORTED_FEATURES = {
     ProviderFeature.SEARCH,
     ProviderFeature.BROWSE,
