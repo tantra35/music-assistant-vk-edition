@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from music_assistant.models.music_provider import MusicProvider
 from music_assistant_models.errors import LoginFailed, SetupFailedError
@@ -194,12 +194,13 @@ class VKMusicProvider(
         self._update_setup_data(CONF_TOKEN, new_token)
         return True
 
-    def _mapping(self, item_id: str) -> set[ProviderMapping]:
+    def _mapping(self, item_id: str, url: str | None = None) -> set[ProviderMapping]:
         return {
             ProviderMapping(
                 item_id=item_id,
                 provider_domain=self.domain,
                 provider_instance=self.instance_id,
+                url=url,
             )
         }
 
@@ -234,7 +235,7 @@ class VKMusicProvider(
         self.logger.debug(
             "VK call %s %s done in %.2fs", request.method, request.url, time.time() - _t0
         )
-        return response.data
+        return cast("dict | list", response.data)
 
     async def _request_data(self, request) -> dict:
         """Execute a prepared VK API request and return its raw data dict."""

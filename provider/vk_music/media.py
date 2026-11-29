@@ -156,6 +156,33 @@ class MediaApiMixin(ProviderContract):
         )
         return self._parse_raw_audios(raw_items)
 
+    async def get_similar_tracks(self, prov_track_id: str, limit: int = 25) -> list[Track]:
+        """Similar tracks: the VK app's «микс по треку» (audio.getRecommendations).
+
+        Falls back to the artist's own catalogue when VK returns no mix
+        (obscure/community tracks).
+        """
+        request = VkApiRequestBuilder.build_req_get_recommendations(
+            target_audio=prov_track_id, count=min(limit + 5, 100), offset=0
+        )
+        data = await self._request_raw(request)
+        items = data.get("items", []) if isinstance(data, dict) else data
+        tracks = self._parse_raw_audios(
+            [i for i in (items or []) if isinstance(i, dict)]
+        )
+        tracks = [t for t in tracks if t.item_id != prov_track_id]
+        if tracks:
+            return tracks[:limit]
+        # fallback: no track mix available — the artist's own catalogue
+        track = await self.get_track(prov_track_id)
+        if not track.artists:
+            return []
+        raw_items = await self._search_raw_items(
+            "audio.search", track.artists[0].name, count=min(limit + 5, 30)
+        )
+        tracks = self._parse_raw_audios(raw_items)
+        return [t for t in tracks if t.item_id != prov_track_id][:limit]
+
     # ------------------------------------------------------------------
     # VK catalog (catalog.getAudio / catalog.getBlockItems) navigation.
     #

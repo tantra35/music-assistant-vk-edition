@@ -45,7 +45,7 @@ class ProviderContract(_ProviderBase):
     _chapter_cache: dict[str, tuple[str, int, str, float]]
 
     # core plumbing (defined in __init__.py)
-    def _mapping(self, item_id: str) -> set[ProviderMapping]:
+    def _mapping(self, item_id: str, url: str | None = None) -> set[ProviderMapping]:
         ...
 
     async def _request_data(self, request) -> dict:

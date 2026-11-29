@@ -1239,15 +1239,19 @@ class Service:
         song_id: Optional[Union[str, int]] = None,
         count: int = 50,
         offset: int = 0,
+        target_audio: Optional[str] = None,
     ) -> List[Song]:
         """
-        Get recommendations by user id or song id (async). (Be careful, it always returns less than count)
+        Get recommendations by user id, song id or target audio track (async).
+        (Be careful, it always returns less than count)
 
         Args:
             user_id (int | None):  VK user id. (NOT USERNAME! vk.com/id*******).
             song_id (int | None):  VK song id.
             count (int):    Count of resulting songs (for VK API: default = 50, max = 300).
             offset (int):   Set offset for result. For example, count = 100, offset = 100 -> 101-200.
+            target_audio (str | None): Track id 'owner_id_id' — the track mix
+                («микс по треку») the VK Music app builds via this method.
 
         Returns:
             list[Song]: List of songs.
@@ -1256,10 +1260,11 @@ class Service:
             VkApiException: If the response contains an error.
         """
         self.logger.info(
-            f"Request recommendations by user id: {user_id or '[NOT SET]'} and song id: {song_id or '[NOT SET]'}"
+            f"Request recommendations by user id: {user_id or '[NOT SET]'}, "
+            f"song id: {song_id or '[NOT SET]'}, target audio: {target_audio or '[NOT SET]'}"
         )
         request: VkApiRequest = VkApiRequestBuilder.build_req_get_recommendations(
-            user_id, song_id, count, offset
+            user_id, song_id, count, offset, target_audio
         )
         self.fill_user_agent_and_token(request)
         response: VkApiResponse = await make_request_async(request)

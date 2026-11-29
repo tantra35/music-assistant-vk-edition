@@ -48,7 +48,9 @@ class MediaParsersMixin(ProviderContract):
             name=song.title or "Unknown title",
             artists=UniqueList(artist_items),
             duration=max(0, int(song.duration or 0)),
-            provider_mappings=self._mapping(item_id),
+            provider_mappings=self._mapping(
+                item_id, url=f"https://vk.com/audio{item_id}"
+            ),
             album=self._album_from_raw(raw or {}),
         )
         if thumb:

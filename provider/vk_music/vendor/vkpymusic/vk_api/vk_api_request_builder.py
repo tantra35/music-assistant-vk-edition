@@ -339,6 +339,7 @@ class VkApiRequestBuilder:
         song_id: Optional[int] = None,
         count: int = 100,
         offset: int = 0,
+        target_audio: Optional[str] = None,
     ) -> VkApiRequest:
         """
         Builds a request to get audio recommendations.
@@ -348,6 +349,9 @@ class VkApiRequestBuilder:
             song_id (int): The song ID for which recommendations are being received. (default None)
             count (int): The number of audio recordings. (default 100)
             offset (int): The offset. (default 0)
+            target_audio (str): Track id 'owner_id_id' to build the track mix
+                from — this is the «микс по треку» the VK Music app offers
+                ( VK music app: audioGetRecommendations(target_audio=...) ).
         """
         params: Dict = {
             "count": count,
@@ -359,6 +363,9 @@ class VkApiRequestBuilder:
 
         if song_id:
             params["target_id"] = song_id
+
+        if target_audio:
+            params["target_audio"] = target_audio
 
         return cls.build_from_base_request(
             method="get", url="audio.getRecommendations", params=params
