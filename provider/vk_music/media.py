@@ -57,10 +57,15 @@ class MediaApiMixin(ProviderContract):
         owner, separator, track = prov_track_id.partition("_")
         if not separator or not owner or not track:
             raise MediaNotFoundError(f"Invalid VK track id: {prov_track_id}")
-        songs = await self._service.get_songs_by_id_async([f"{owner}_{track}"])
-        if not songs:
+        request = VkApiRequestBuilder.build_req_get_by_id([prov_track_id])
+        # audio.getById returns a LIST envelope — _request_data would coerce
+        # it to {}, so use _request_raw and normalise here
+        data = await self._request_raw(request)
+        items = data if isinstance(data, list) else data.get("items", [])
+        tracks = self._parse_raw_audios([i for i in items if isinstance(i, dict)])
+        if not tracks:
             raise MediaNotFoundError(f"VK track not found: {prov_track_id}")
-        return self._parse_song(songs[0])
+        return tracks[0]
 
     async def get_artist(self, prov_artist_id: str) -> Artist:
         """Resolve an artist identity referenced by VK tracks."""
@@ -146,8 +151,10 @@ class MediaApiMixin(ProviderContract):
     async def get_artist_toptracks(self, prov_artist_id: str, limit: int = 25) -> list[Track]:
         """Search for the artist's tracks."""
         name = prov_artist_id.removeprefix("artist:")
-        songs = await self._service.search_songs_by_text_async(name, count=min(limit, 30))
-        return [self._parse_song(song) for song in songs]
+        raw_items = await self._search_raw_items(
+            "audio.search", name, count=min(limit, 30)
+        )
+        return self._parse_raw_audios(raw_items)
 
     # ------------------------------------------------------------------
     # VK catalog (catalog.getAudio / catalog.getBlockItems) navigation.

@@ -23,16 +23,22 @@ from .vendor.vkpymusic.models import Song as VKSong
 class MediaParsersMixin(ProviderContract):
     """VK object -> MA item converters."""
 
-    def _parse_song(self, song, thumb: str | None = None) -> Track:
+    def _parse_song(self, song, thumb: str | None = None, raw: dict | None = None) -> Track:
         """Convert VK audio metadata into a Music Assistant track."""
         item_id = f"{song.owner_id}_{song.track_id}"
         artist_items: list[Artist | ItemMapping] = []
-        if song.artist:
+        raw_artists = (raw or {}).get("main_artists") or []
+        raw_artist_names = [
+            str(a.get("name")).strip()
+            for a in raw_artists
+            if isinstance(a, dict) and a.get("name")
+        ]
+        for name in raw_artist_names or ([song.artist] if song.artist else []):
             artist_items.append(
                 ItemMapping(
-                    item_id=f"artist:{song.artist.casefold()}",
+                    item_id=f"artist:{name.casefold()}",
                     provider=self.instance_id,
-                    name=song.artist,
+                    name=name,
                     media_type=MediaType.ARTIST,
                 )
             )
@@ -43,6 +49,7 @@ class MediaParsersMixin(ProviderContract):
             artists=UniqueList(artist_items),
             duration=max(0, int(song.duration or 0)),
             provider_mappings=self._mapping(item_id),
+            album=self._album_from_raw(raw or {}),
         )
         if thumb:
             track.metadata.images = UniqueList(
@@ -80,8 +87,43 @@ class MediaParsersMixin(ProviderContract):
             except (KeyError, TypeError, ValueError):
                 # audio.get can return entries without url/access
                 continue
-            tracks.append(self._parse_song(song, self._thumb_from_raw(raw)))
+            tracks.append(self._parse_song(song, self._thumb_from_raw(raw), raw))
         return tracks
+
+    def _album_from_raw(self, raw: dict) -> ItemMapping | None:
+        """Build an album mapping from a raw audio's ``album`` dict.
+
+        The vk: collection id follows the same scheme as search albums, so the
+        album card on the track page resolves through ``get_album``.
+        """
+        album = raw.get("album")
+        if not isinstance(album, dict):
+            return None
+        owner = album.get("owner_id")
+        playlist = album.get("id")
+        key = album.get("access_key")
+        title = self._clean_title(album.get("title"))
+        if not owner or not playlist or not key:
+            return None
+        photo = self._thumb_from_raw(raw)
+        payload = {
+            "owner": str(owner),
+            "playlist": str(playlist),
+            "key": str(key),
+            "name": title,
+            "description": "",
+            "photo": photo or "",
+            "type": MediaType.ALBUM.value,
+        }
+        packed = base64.urlsafe_b64encode(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        ).decode().rstrip("=")
+        return ItemMapping(
+            item_id=f"vk:{packed}",
+            provider=self.instance_id,
+            name=title or "VK album",
+            media_type=MediaType.ALBUM,
+        )
 
     def _parse_artist(self, name: str, image: str | None = None) -> Artist:
         """Represent a VK artist by a normalized search identity."""

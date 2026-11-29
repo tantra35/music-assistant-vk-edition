@@ -203,16 +203,40 @@ class VKMusicProvider(
             )
         }
 
-    async def _request_data(self, request) -> dict:
-        """Execute a prepared VK API request and return its raw data dict."""
+    async def _request_raw(self, request):
+        """Execute a prepared VK API request; return response.data unchanged.
+
+        VK auth errors (5/28) trigger one token rotation attempt (no device_id
+        involved; the exchange token does it alone) and a single retry with
+        the fresh token. If rotation is impossible, raise LoginFailed so the
+        UI shows that a new interactive login is needed.
+        """
         self._service.fill_user_agent_and_token(request)
         self.logger.debug(
             "VK call %s %s entering", request.method, request.url
         )
         _t0 = time.time()
-        response = await make_request_async(request)
+        try:
+            response = await make_request_async(request)
+        except VkApiException as err:
+            if err.error_code not in VK_AUTH_ERROR_CODES:
+                raise
+            self.logger.warning(
+                "VK call %s failed with auth error %s", request.method, err.error_code
+            )
+            if not await self._rotate_token():
+                raise LoginFailed(
+                    "VK access token expired and auto-refresh failed — "
+                    "запустите настройку провайдера VK Music заново"
+                ) from err
+            self._service.fill_user_agent_and_token(request)
+            response = await make_request_async(request)
         self.logger.debug(
             "VK call %s %s done in %.2fs", request.method, request.url, time.time() - _t0
         )
-        data = response.data
+        return response.data
+
+    async def _request_data(self, request) -> dict:
+        """Execute a prepared VK API request and return its raw data dict."""
+        data = await self._request_raw(request)
         return data if isinstance(data, dict) else {}

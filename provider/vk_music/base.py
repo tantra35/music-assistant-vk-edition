@@ -20,6 +20,7 @@ from music_assistant_models.enums import MediaType
 from music_assistant_models.media_items import (
     Album,
     Artist,
+    ItemMapping,
     Playlist,
     ProviderMapping,
     Track,
@@ -50,14 +51,20 @@ class ProviderContract(_ProviderBase):
     async def _request_data(self, request) -> dict:
         ...
 
+    async def _request_raw(self, request) -> dict | list:
+        ...
+
     def _clean_title(self, title: str | None) -> str:
         ...
 
     # media parsers (parsers.py)
-    def _parse_song(self, song, thumb: str | None = None) -> Track:
+    def _parse_song(self, song, thumb: str | None = None, raw: dict | None = None) -> Track:
         ...
 
     def _parse_raw_audios(self, items: list) -> list[Track]:
+        ...
+
+    def _album_from_raw(self, raw: dict) -> ItemMapping | None:
         ...
 
     def _parse_artist(self, name: str, image: str | None = None) -> Artist:
@@ -104,6 +111,10 @@ class ProviderContract(_ProviderBase):
         ...
 
     def _render_book_chapters(self, book: dict) -> list[Track]:
+        ...
+
+    # search (search.py)
+    async def _search_raw_items(self, api_method: str, query: str, count: int) -> list[dict]:
         ...
 
     # catalog (catalog.py)

@@ -16,7 +16,6 @@ from .constants import (
     _MORE_TRACKS_RE,
 )
 from .vendor.vkpymusic.models import Playlist as VKPlaylist
-from .vendor.vkpymusic.models import Song as VKSong
 from .vendor.vkpymusic.vk_api.vk_api_extensions import make_request_async
 from .vendor.vkpymusic.vk_api.vk_api_request_builder import VkApiRequestBuilder
 
@@ -227,11 +226,7 @@ class CatalogBrowseMixin(ProviderContract):
                         None,
                     )
                     if entry is not None:
-                        tracks.append(
-                            self._parse_song(
-                                VKSong.from_json(entry), self._thumb_from_raw(entry)
-                            )
-                        )
+                        tracks.extend(self._parse_raw_audios([entry]))
             if len(tracks) >= limit:
                 has_more = bool(block_id and hop_block.get("next_from"))
                 break
