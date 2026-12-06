@@ -128,6 +128,12 @@ class VKMusicProvider(
             # token), so try the rotation before failing the setup.
             if not await self._rotate_token():
                 raise LoginFailed("VK access token is invalid or expired")
+        # pre-warm the liked-keys snapshot so playlist hearts are correct
+        # (and fast) on the first render
+        try:
+            await self._ensure_liked_keys()
+        except Exception as err:
+            self.logger.warning("Liked-keys prewarm failed: %s", err)
 
     async def unload(self, is_removed: bool = False) -> None:
         """Stop the background exchange-token keeper."""

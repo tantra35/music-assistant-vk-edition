@@ -1271,6 +1271,92 @@ class Service:
         songs: List[Song] = Converter.response_to_songs(response)
         return songs
 
+    # Liked (audio.add / audio.delete)
+
+    def add_audio(self, owner_id: Union[str, int], audio_id: Union[str, int]) -> int:
+        """
+        Add an audio to the current user's audios (sync).
+        A «like» in the VK Music app.
+
+        Args:
+            owner_id (str | int): The owner ID of the audio.
+            audio_id (str | int): The audio ID.
+
+        Returns:
+            int: id of the newly created audio copy in the user's audios.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_req_add(int(owner_id), int(audio_id))
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = make_request(request)
+        result: int = response.data
+        return result
+
+    async def add_audio_async(self, owner_id: Union[str, int], audio_id: Union[str, int]) -> int:
+        """
+        Add an audio to the current user's audios (async).
+        A «like» in the VK Music app.
+
+        Args:
+            owner_id (str | int): The owner ID of the audio.
+            audio_id (str | int): The audio ID.
+
+        Returns:
+            int: id of the newly created audio copy in the user's audios.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_req_add(int(owner_id), int(audio_id))
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = await make_request_async(request)
+        result: int = response.data
+        return result
+
+    def delete_audio(self, owner_id: Union[str, int], audio_id: Union[str, int]) -> int:
+        """
+        Delete an audio from the current user's audios (sync).
+        Removes a «like» in the VK Music app.
+
+        Args:
+            owner_id (str | int): The owner ID of the audio.
+            audio_id (str | int): The audio ID.
+
+        Returns:
+            int: 1 on success.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_req_delete(int(owner_id), int(audio_id))
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = make_request(request)
+        result: int = response.data
+        return result
+
+    async def delete_audio_async(self, owner_id: Union[str, int], audio_id: Union[str, int]) -> int:
+        """
+        Delete an audio from the current user's audios (async).
+        Removes a «like» in the VK Music app.
+
+        Args:
+            owner_id (str | int): The owner ID of the audio.
+            audio_id (str | int): The audio ID.
+
+        Returns:
+            int: 1 on success.
+
+        Raises:
+            VkApiException: If the response contains an error.
+        """
+        request: VkApiRequest = VkApiRequestBuilder.build_req_delete(int(owner_id), int(audio_id))
+        self.fill_user_agent_and_token(request)
+        response: VkApiResponse = await make_request_async(request)
+        result: int = response.data
+        return result
+
     ################
     # EXTENSION METHODS
     @classmethod

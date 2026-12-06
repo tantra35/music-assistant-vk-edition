@@ -100,7 +100,7 @@ class CatalogBrowseMixin(ProviderContract):
             need_blocks=1,
         )
         data = await self._request_data(request)
-        return self._parse_raw_audios(data.get("audios", []))
+        return await self._parse_raw_audios(data.get("audios", []))
 
     async def _browse_user_playlists(self, offset: int = 0) -> Sequence[MediaItemType]:
         """The user's playlists, aggregated across offset pages.
@@ -226,7 +226,7 @@ class CatalogBrowseMixin(ProviderContract):
                         None,
                     )
                     if entry is not None:
-                        tracks.extend(self._parse_raw_audios([entry]))
+                        tracks.extend(await self._parse_raw_audios([entry]))
             if len(tracks) >= limit:
                 has_more = bool(block_id and hop_block.get("next_from"))
                 break

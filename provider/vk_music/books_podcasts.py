@@ -146,7 +146,7 @@ class BooksPodcastsMixin(ProviderContract):
                     time.time(),
                     self._clean_title(raw.get("title")),
                 )
-        return self._parse_raw_audios(raw_items)
+        return await self._parse_raw_audios(raw_items)
 
     def _render_book_chapters(self, book: dict) -> list[Track]:
         """Render audiobook chapters as tracks and cache their stream urls."""

@@ -51,6 +51,10 @@ class ProviderContract(_ProviderBase):
     async def _request_data(self, request) -> dict:
         ...
 
+    async def _vk_user_id(self) -> int:
+        """Cached authenticated VK user id (media.py)."""
+        ...
+
     async def _request_raw(self, request) -> dict | list:
         ...
 
@@ -61,7 +65,10 @@ class ProviderContract(_ProviderBase):
     def _parse_song(self, song, thumb: str | None = None, raw: dict | None = None) -> Track:
         ...
 
-    def _parse_raw_audios(self, items: list) -> list[Track]:
+    async def _parse_raw_audios(self, items: list) -> list[Track]:
+        ...
+
+    async def _ensure_liked_keys(self) -> None:
         ...
 
     def _album_from_raw(self, raw: dict) -> ItemMapping | None:

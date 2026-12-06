@@ -64,6 +64,27 @@ class MediaParsersMixin(ProviderContract):
                     )
                 ]
             )
+        # the app's heart state lives on the raw audio object; a liked track
+        # is one that has a copy in «Моя музыка» (see set_favorite in media.py).
+        # ONLY «Моя музыка» listings carry the like flag — playlist, search
+        # and getById raws have no (usable) value, so for those fall back to
+        # the cached liked-keys snapshot kept by _ensure_liked_keys (media.py).
+        raw_like = (raw or {}).get("like")
+        if raw_like is not None:
+            track.favorite = bool(raw_like)
+        else:
+            cache = getattr(self, "_liked_keys_cache", None)
+            if cache:
+                _, keys = cache
+                file_id = (raw or {}).get("file_id")
+                track.favorite = bool(
+                    item_id in keys
+                    or (
+                        (raw or {}).get("track_id")
+                        and f"tid:{raw['track_id']}" in keys
+                    )
+                    or (file_id and f"fid:{file_id}" in keys)
+                )
         return track
 
     @staticmethod
@@ -78,8 +99,11 @@ class MediaParsersMixin(ProviderContract):
                         return str(thumb[key])
         return None
 
-    def _parse_raw_audios(self, items: list) -> list[Track]:
+    async def _parse_raw_audios(self, items: list) -> list[Track]:
         """Parse raw VK audio dicts into tracks, keeping album covers."""
+        # keep the liked-keys snapshot warm: hearts of playlist/search/getById
+        # tracks resolve against it (their raws carry no ``like`` flag)
+        await self._ensure_liked_keys()
         tracks: list[Track] = []
         for raw in items:
             if not isinstance(raw, dict):

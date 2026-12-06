@@ -155,6 +155,34 @@ class VkApiRequestBuilder:
         )
 
     @classmethod
+    def build_req_add(cls, owner_id: int, audio_id: int) -> VkApiRequest:
+        """
+        Builds a request to add an audio to the current user's audios
+        (a «like» in the VK Music app).
+
+        Args:
+            owner_id (int): The owner ID of the audio.
+            audio_id (int): The audio ID.
+        """
+        params: Dict = {"owner_id": owner_id, "audio_id": audio_id}
+
+        return cls.build_from_base_request(method="get", url="audio.add", params=params)
+
+    @classmethod
+    def build_req_delete(cls, owner_id: int, audio_id: int) -> VkApiRequest:
+        """
+        Builds a request to delete an audio from the current user's audios
+        (removes a «like» in the VK Music app).
+
+        Args:
+            owner_id (int): The owner ID of the audio.
+            audio_id (int): The audio ID.
+        """
+        params: Dict = {"owner_id": owner_id, "audio_id": audio_id}
+
+        return cls.build_from_base_request(method="get", url="audio.delete", params=params)
+
+    @classmethod
     def build_req_get(
         cls,
         userid: int,

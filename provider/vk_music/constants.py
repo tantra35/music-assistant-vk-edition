@@ -21,6 +21,18 @@ SUPPORTED_FEATURES = {
     ProviderFeature.ARTIST_TOPTRACKS,
     ProviderFeature.RECOMMENDATIONS,
     ProviderFeature.SIMILAR_TRACKS,
+    # push MA track favorites to VK («Моя музыка» = VK's like)
+    ProviderFeature.FAVORITE_TRACKS_EDIT,
+    # VK → MA favorites sync: «Моя музыка» yields liked tracks (favorite=True);
+    # the agreed exception to the no-library-sync rule
+    ProviderFeature.LIBRARY_TRACKS,
+    # VK → MA playlists sync: the user's VK playlists become library playlists
+    # (per-playlist track sync is MA's own opt-in library_sync_playlist_tracks)
+    ProviderFeature.LIBRARY_PLAYLISTS,
+    # playlist hearts: unlike = audio.deletePlaylist (own playlist leaves
+    # «Мои плейлисты», liked tracks inside survive), like of a foreign
+    # playlist = audio.followPlaylist (a copy lands in «Мои плейлисты»)
+    ProviderFeature.FAVORITE_PLAYLISTS_EDIT,
 }
 
 # VK catalog.getAudio understands only ?section=... links; ?catalog=...,

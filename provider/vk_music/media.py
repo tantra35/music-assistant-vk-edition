@@ -1,7 +1,8 @@
 """MA media API surface: tracks, albums, playlists, artists."""
 from __future__ import annotations
 
-from typing import cast
+import time
+from typing import AsyncGenerator, cast
 
 from music_assistant_models.enums import MediaType
 from music_assistant_models.errors import MediaNotFoundError
@@ -13,6 +14,10 @@ from .vendor.vkpymusic.vk_api.vk_api_request_builder import VkApiRequestBuilder
 
 class MediaApiMixin(ProviderContract):
     """get_track / get_album / get_playlist and friends."""
+
+    # seconds a «Моя музыка» liked-keys snapshot stays valid; hearts of
+    # tracks parsed from playlist/search/getById raws resolve against it
+    _LIKED_KEYS_TTL = 300
 
     async def get_track(self, prov_track_id: str) -> Track:
         """Retrieve current metadata for a VK track."""
@@ -62,7 +67,7 @@ class MediaApiMixin(ProviderContract):
         # it to {}, so use _request_raw and normalise here
         data = await self._request_raw(request)
         items = data if isinstance(data, list) else data.get("items", [])
-        tracks = self._parse_raw_audios([i for i in items if isinstance(i, dict)])
+        tracks = await self._parse_raw_audios([i for i in items if isinstance(i, dict)])
         if not tracks:
             raise MediaNotFoundError(f"VK track not found: {prov_track_id}")
         return tracks[0]
@@ -117,7 +122,7 @@ class MediaApiMixin(ProviderContract):
             owner, count=100, offset=offset, playlist_id=playlist, access_key=access_key
         )
         data = await self._request_data(request)
-        return self._parse_raw_audios(
+        return await self._parse_raw_audios(
             [i for i in data.get("items", []) if isinstance(i, dict)]
         )
 
@@ -154,7 +159,7 @@ class MediaApiMixin(ProviderContract):
         raw_items = await self._search_raw_items(
             "audio.search", name, count=min(limit, 30)
         )
-        return self._parse_raw_audios(raw_items)
+        return await self._parse_raw_audios(raw_items)
 
     async def get_similar_tracks(self, prov_track_id: str, limit: int = 25) -> list[Track]:
         """Similar tracks: the VK app's «микс по треку» (audio.getRecommendations).
@@ -167,7 +172,7 @@ class MediaApiMixin(ProviderContract):
         )
         data = await self._request_raw(request)
         items = data.get("items", []) if isinstance(data, dict) else data
-        tracks = self._parse_raw_audios(
+        tracks = await self._parse_raw_audios(
             [i for i in (items or []) if isinstance(i, dict)]
         )
         tracks = [t for t in tracks if t.item_id != prov_track_id]
@@ -180,8 +185,264 @@ class MediaApiMixin(ProviderContract):
         raw_items = await self._search_raw_items(
             "audio.search", track.artists[0].name, count=min(limit + 5, 30)
         )
-        tracks = self._parse_raw_audios(raw_items)
+        tracks = await self._parse_raw_audios(raw_items)
         return [t for t in tracks if t.item_id != prov_track_id][:limit]
+
+    async def set_favorite(self, prov_item_id: str, media_type: MediaType, favorite: bool) -> None:
+        """Sync a favorite to VK.
+
+        Tracks: a «like» is the track's copy in «Моя музыка».
+        Playlists: unlike = audio.deletePlaylist (the playlist leaves
+        «Мои плейлисты»; liked TRACKS are separate audio copies and
+        survive), like of a foreign playlist = audio.followPlaylist.
+
+        Live-verified semantics (2026-11-29/30):
+        - raw audio objects carry a ``like`` flag = the app's heart state;
+        - audio.add on an already-liked track does NOT error, it creates a
+          DUPLICATE copy in «Моя музыка» — always check ``like`` first;
+        - audio.delete only works on the USER'S OWN copy (owner_id = self,
+          audio_id = the copy id audio.add returned); deleting via the
+          foreign original id silently does nothing.
+        """
+        if media_type is MediaType.PLAYLIST:
+            await self._set_playlist_favorite(prov_item_id, favorite)
+            return
+        if media_type is not MediaType.TRACK:
+            return
+        owner, separator, audio_id = prov_item_id.partition("_")
+        if not separator or not owner.lstrip("-").isdigit() or not audio_id.isdigit():
+            # audiobook chapters (abch:) and podcast episodes have no like surface
+            self.logger.warning("Cannot sync favorite for VK item %s", prov_item_id)
+            return
+        user_id = await self._vk_user_id()
+        if int(owner) == user_id:
+            # the item IS the user's own copy (browsed from «Моя музыка»):
+            # it is in the library by definition
+            if not favorite:
+                await self._service.delete_audio_async(user_id, int(audio_id))
+                # copy keys (tid/fid of the original) unknown here —
+                # force a full snapshot refresh on the next parse
+                self._liked_keys_cache = (0.0, set())
+            return
+        # foreign/original track id: guard on the like flag to avoid duplicates
+        request = VkApiRequestBuilder.build_req_get_by_id([prov_item_id])
+        data = await self._request_raw(request)
+        items = data if isinstance(data, list) else data.get("items", [])
+        raw = items[0] if items and isinstance(items[0], dict) else {}
+        if favorite:
+            if raw.get("like"):
+                return  # already liked (e.g. from the VK app)
+            await self._service.add_audio_async(int(owner), int(audio_id))
+            added = set()
+            if raw.get("track_id"):
+                added.add(f"tid:{raw['track_id']}")
+            if raw.get("file_id"):
+                added.add(f"fid:{raw['file_id']}")
+            self._liked_keys_mutate(add=added)
+            return
+        if not raw.get("like"):
+            return  # not liked — nothing to remove
+        copy_id = await self._find_liked_copy_id(raw)
+        if copy_id is not None:
+            await self._service.delete_audio_async(user_id, copy_id)
+            discarded = set()
+            if raw.get("track_id"):
+                discarded.add(f"tid:{raw['track_id']}")
+            if raw.get("file_id"):
+                discarded.add(f"fid:{raw['file_id']}")
+            discarded.add(f"{user_id}_{copy_id}")
+            self._liked_keys_mutate(discard=discarded)
+        else:
+            self.logger.warning(
+                "Cannot unlike VK track %s: no own copy found in «Моя музыка»",
+                prov_item_id,
+            )
+
+    async def _ensure_liked_keys(self) -> None:
+        """Keep a cached snapshot of keys identifying liked tracks.
+
+        The raw ``like`` flag only exists on «Моя музыка» listings
+        (audio.get for the user's own library) — playlist, search and
+        audio.getById raws carry none, so hearts of those tracks resolve
+        against this snapshot: owner_id_id item ids plus global track_id
+        and file_id keys (copies share them with the original).
+        """
+        now = time.monotonic()
+        cache = getattr(self, "_liked_keys_cache", None)
+        if cache and now - cache[0] < self._LIKED_KEYS_TTL:
+            return
+        keys: set[str] = set()
+        try:
+            user_id = await self._vk_user_id()
+            offset = 0
+            while True:
+                request = VkApiRequestBuilder.build_req_get(user_id, count=1000, offset=offset)
+                data = await self._request_data(request)
+                items = [i for i in data.get("items", []) if isinstance(i, dict)]
+                if not items:
+                    break
+                for item in items:
+                    keys.add(f"{item.get('owner_id')}_{item.get('id')}")
+                    if item.get("track_id"):
+                        keys.add(f"tid:{item['track_id']}")
+                    if item.get("file_id"):
+                        keys.add(f"fid:{item['file_id']}")
+                if len(items) < 1000:
+                    break
+                offset += len(items)
+        except Exception as err:
+            self.logger.warning("Cannot refresh liked-keys cache: %s", err)
+        self._liked_keys_cache = (now, keys)
+
+    def _liked_keys_mutate(
+        self,
+        add: set[str] | None = None,
+        discard: set[str] | None = None,
+    ) -> None:
+        """Apply a like/unlike to the cached liked-keys snapshot (best effort)."""
+        cache = getattr(self, "_liked_keys_cache", None)
+        if not cache:
+            return
+        _ts, keys = cache
+        if add:
+            keys |= add
+        if discard:
+            keys -= discard
+        self._liked_keys_cache = (cache[0], keys)
+
+    async def _set_playlist_favorite(self, prov_playlist_id: str, favorite: bool) -> None:
+        """Sync a playlist heart to VK.
+
+        A playlist in «Мои плейлисты» IS the like: unlike deletes the
+        playlist there (its liked tracks are separate audio copies and
+        survive), liking a foreign playlist follows it so a copy lands
+        in «Мои плейлисты». Audiobook/podcast pseudo-playlists have no
+        VK playlist object and are ignored.
+        """
+        if prov_playlist_id.startswith(("book:", "podcast:")):
+            self.logger.warning(
+                "Cannot sync favorite for VK item %s", prov_playlist_id
+            )
+            return
+        try:
+            payload = self._decode_collection_id(prov_playlist_id)
+        except MediaNotFoundError:
+            self.logger.warning(
+                "Cannot sync favorite for VK item %s", prov_playlist_id
+            )
+            return
+        owner = int(payload["owner"])
+        playlist = int(payload["playlist"])
+        user_id = await self._vk_user_id()
+        if favorite:
+            if owner == user_id:
+                return  # own playlist — in «Мои плейлисты» by definition
+            params: dict[str, str | int] = {"owner_id": owner, "playlist_id": playlist}
+            if payload.get("key"):
+                params["access_key"] = payload["key"]
+            await self._request_data(
+                VkApiRequestBuilder.build_from_base_request(
+                    method="get", url="audio.followPlaylist", params=params
+                )
+            )
+            return
+        if owner != user_id:
+            # a foreign playlist we do not hold — nothing to remove
+            return
+        await self._request_data(
+            VkApiRequestBuilder.build_from_base_request(
+                method="get",
+                url="audio.deletePlaylist",
+                params={"owner_id": user_id, "playlist_id": playlist},
+            )
+        )
+
+    async def _vk_user_id(self) -> int:
+        """Return (and cache) the authenticated VK user id."""
+        cached = getattr(self, "_vk_user_id_cache", None)
+        if cached:
+            return int(cached)
+        # users.get returns a LIST envelope — _request_data would coerce it
+        data = await self._request_raw(
+            VkApiRequestBuilder.build_from_base_request(method="get", url="users.get", params={})
+        )
+        items = data if isinstance(data, list) else data.get("items", [])
+        user_id = int(items[0]["id"]) if items and isinstance(items[0], dict) else 0
+        if not user_id:
+            raise MediaNotFoundError("Cannot resolve VK user id")
+        self._vk_user_id_cache = user_id
+        return user_id
+
+    async def _find_liked_copy_id(self, raw: dict) -> int | None:
+        """Find the user's copy of a liked track in «Моя музыка».
+
+        Copies share the original's ``track_id`` (catalog id) and ``file_id``.
+        Walks up to 7000 library entries before giving up.
+        """
+        user_id = await self._vk_user_id()
+        track_id = str(raw.get("track_id") or "")
+        file_id = str(raw.get("file_id") or "")
+        offset = 0
+        for _page in range(7):
+            request = VkApiRequestBuilder.build_req_get(user_id, count=1000, offset=offset)
+            data = await self._request_data(request)
+            items = [i for i in data.get("items", []) if isinstance(i, dict)]
+            if not items:
+                break
+            for item in items:
+                if (track_id and str(item.get("track_id")) == track_id) or (
+                    file_id and str(item.get("file_id")) == file_id
+                ):
+                    return int(item["id"])
+            offset += len(items)
+        return None
+
+    async def get_library_tracks(self) -> AsyncGenerator[Track]:
+        """Yield «Моя музыка» — in VK a like IS a library entry.
+
+        This is the VK → MA direction of the favorites sync (the agreed
+        exception to the no-library-sync rule): every entry carries
+        favorite=True, so MA's periodic library sync turns VK likes into
+        MA favorites and clears them again when the like is removed.
+        """
+        user_id = await self._vk_user_id()
+        offset = 0
+        while True:
+            request = VkApiRequestBuilder.build_req_get(user_id, count=1000, offset=offset)
+            data = await self._request_data(request)
+            items = [i for i in data.get("items", []) if isinstance(i, dict)]
+            if not items:
+                break
+            tracks = await self._parse_raw_audios(items)
+            for track in tracks:
+                # everything in «Моя музыка» is a like by definition
+                track.favorite = True
+                yield track
+            if len(items) < 1000:
+                break
+            offset += len(items)
+
+    async def get_library_playlists(self) -> AsyncGenerator[Playlist]:
+        """Yield the user's VK playlists into the MA library (playlists sync)."""
+        user_id = await self._vk_user_id()
+        offset = 0
+        while True:
+            # VK caps audio.getPlaylists at count=100
+            entries = await self._service.get_playlists_by_userid_async(
+                user_id, count=100, offset=offset
+            )
+            if not entries:
+                break
+            for entry in entries:
+                playlist = self._parse_vk_collection(entry, MediaType.PLAYLIST)
+                # a playlist in «Мои плейлисты» is a like by definition:
+                # it arrives in the MA library favorited, and removing it
+                # from VK (audio.deletePlaylist) drops it from the library
+                playlist.favorite = True
+                yield playlist
+            if len(entries) < 100:
+                break
+            offset += len(entries)
 
     # ------------------------------------------------------------------
     # VK catalog (catalog.getAudio / catalog.getBlockItems) navigation.

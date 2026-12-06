@@ -40,7 +40,7 @@ class SearchMixin(ProviderContract):
                 raw_items = await self._search_raw_items(
                     "audio.search", query, safe_limit
                 )
-                results.tracks = self._parse_raw_audios(raw_items)
+                results.tracks = await self._parse_raw_audios(raw_items)
             except VkApiException as err:
                 self.logger.warning(
                     "VK track search denied or failed (code %s)",
