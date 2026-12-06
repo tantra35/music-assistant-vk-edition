@@ -14,8 +14,13 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, cast
 
-from music_assistant.models.music_provider import MusicProvider
+from music_assistant.models.music_provider import (
+    DEFAULT_MAX_CONCURRENT_STREAMS,
+    MusicProvider,
+)
+from music_assistant_models.config_entries import ConfigEntry
 from music_assistant_models.errors import LoginFailed, SetupFailedError
+from music_assistant_models.enums import ConfigEntryType
 from music_assistant_models.media_items import ProviderMapping
 
 from .auth import VK_CLIENT_SECRET, VK_ID_CLIENT_ID
@@ -23,6 +28,7 @@ from .books_podcasts import BooksPodcastsMixin
 from .catalog import CatalogBrowseMixin
 from .constants import (
     CONF_EXCHANGE_TOKEN,
+    CONF_MAX_CONCURRENT_STREAMS,
     CONF_TOKEN,
     CONF_USER_AGENT,
     SUPPORTED_FEATURES,
@@ -78,9 +84,33 @@ class VKMusicProvider(
         return True
 
     @property
-    def max_concurrent_streams(self) -> int:
-        """Use a conservative per-account stream limit."""
-        return 2
+    def max_concurrent_streams(self) -> int | None:
+        """Per-account stream limit from the provider settings; 0 removes the cap."""
+        limit = int(
+            self.get_config_value(CONF_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONCURRENT_STREAMS)
+            or 0
+        )
+        # <=0 lifts the cap entirely (negative values would trip the core's
+        # init assertion "max_concurrent_streams must be at least 1 or None")
+        return limit if limit > 0 else None
+
+    async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
+        """Expose the adjustable provider settings."""
+        return (
+            ConfigEntry(
+                key=CONF_MAX_CONCURRENT_STREAMS,
+                type=ConfigEntryType.INTEGER,
+                label="Одновременных потоков воспроизведения",
+                description=(
+                    "Сколько плееров одновременно могут открывать аудио-стримы VK. "
+                    "Когда лимит исчерпан, ядро Music Assistant ждёт освобождения "
+                    "слота до 15 секунд. 0 — без ограничения."
+                ),
+                default_value=DEFAULT_MAX_CONCURRENT_STREAMS,
+                required=False,
+                requires_reload=True,
+            ),
+        )
 
     async def handle_async_init(self) -> None:
         """Create the API client and validate the saved token."""

@@ -12,6 +12,9 @@ CONF_USER_AGENT = "user_agent"
 # token even after the current one has expired (see token_refresh notes
 # in __init__.py).
 CONF_EXCHANGE_TOKEN = "exchange_token"
+# Per-account cap on simultaneous source streams MA opens against VK;
+# 0 removes the cap entirely (the core default for streaming providers is 5).
+CONF_MAX_CONCURRENT_STREAMS = "max_concurrent_streams"
 # VK API errors meaning the access token is no longer valid.
 VK_AUTH_ERROR_CODES = frozenset({5, 28})
 SUPPORTED_FEATURES = {
