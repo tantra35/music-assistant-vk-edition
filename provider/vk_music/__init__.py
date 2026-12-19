@@ -14,6 +14,11 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, cast
 
+from music_assistant.constants import (
+    CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
+    CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
+    CONF_ENTRY_LIBRARY_SYNC_TRACKS,
+)
 from music_assistant.models.music_provider import (
     DEFAULT_MAX_CONCURRENT_STREAMS,
     MusicProvider,
@@ -96,7 +101,13 @@ class VKMusicProvider(
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Expose the adjustable provider settings."""
+        # The library_sync_* entries gate the 2.11 per-provider/per-mediatype
+        # sync scheduler: without them the core schedules no library sync at
+        # all (no playlists/tracks/audiobooks ever land in the library).
         return (
+            CONF_ENTRY_LIBRARY_SYNC_TRACKS,
+            CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
+            CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
             ConfigEntry(
                 key=CONF_MAX_CONCURRENT_STREAMS,
                 type=ConfigEntryType.INTEGER,
