@@ -1,6 +1,6 @@
 services:
   music-assistant:
-    image: tantra35/music-assistant-vk-edition:2.10.13-test
+    image: tantra35/music-assistant-vk-edition:2.11.1-test
 
     build:
       context: .                          # корень репо: Dockerfile ждёт provider/vk_music

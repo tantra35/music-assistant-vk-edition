@@ -1,4 +1,4 @@
-"""VK catalog browse: digest tree navigation and «Ещё треки» pagination."""
+"""VK catalog browse: digest tree navigation and full block-chain folding."""
 from __future__ import annotations
 
 import base64
@@ -13,7 +13,6 @@ from .constants import (
     _CATALOG_LINK_PREFIX,
     _MAX_AGGREGATED_PLAYLISTS,
     _MAX_AGGREGATED_TRACKS,
-    _MORE_TRACKS_RE,
 )
 from .vendor.vkpymusic.models import Playlist as VKPlaylist
 from .vendor.vkpymusic.vk_api.vk_api_extensions import make_request_async
@@ -145,13 +144,6 @@ class CatalogBrowseMixin(ProviderContract):
         index = 1
         while index < len(parts):
             leaf = parts[index]
-            more_match = _MORE_TRACKS_RE.match(leaf)
-            if more_match is not None:
-                skip = int(more_match.group(1) or 0)
-                block_no = int(more_match.group(2) or 1)
-                return await self._resume_track_page(
-                    digest, section.get("url") or "", skip, block_no, "/".join(parts)
-                )
             link = self._find_link(digest, leaf)
             if link is None:
                 return []
@@ -194,16 +186,15 @@ class CatalogBrowseMixin(ProviderContract):
         return target
 
     async def _walk_block_audios(
-        self, block: dict, digest: dict, skip: int, limit: int, seen_ids: set
+        self, block: dict, digest: dict, seen_ids: set, limit: int = _MAX_AGGREGATED_TRACKS
     ) -> tuple[list, int, bool]:
-        """Walk a paginated music_audios block chain.
+        """Walk a paginated music_audios block chain to the end.
 
-        Skips the first `skip` audios of the chain (stateless resume position)
-        and collects at most `limit` tracks. Returns (tracks, chain_pos,
-        has_more): chain_pos counts ALL ids of this chain from its start
-        (regardless of the cross-block seen_ids dedupe), so it can be reused
-        verbatim as the next skip. A VK error mid-chain returns the partial
-        listing (has_more=False) instead of failing the whole browse.
+        Collects every audio of the chain (up to the anti-runaway `limit`).
+        Returns (tracks, chain_pos, has_more): chain_pos counts ALL ids of
+        this chain from its start (regardless of the cross-block seen_ids
+        dedupe). A VK error mid-chain returns the partial listing
+        (has_more=False) instead of failing the whole browse.
         """
         tracks = []
         chain_pos = 0
@@ -216,7 +207,7 @@ class CatalogBrowseMixin(ProviderContract):
                 if audio_id in seen_ids:
                     continue
                 seen_ids.add(audio_id)
-                if chain_pos > skip and len(tracks) < limit:
+                if len(tracks) < limit:
                     entry = next(
                         (
                             a
@@ -244,41 +235,17 @@ class CatalogBrowseMixin(ProviderContract):
             hop_pool = page.get("audios", [])
         return tracks, chain_pos, has_more
 
-    async def _resume_track_page(
-        self, digest: dict, requested_url: str, skip: int, block_no: int, current_path: str
-    ) -> Sequence[MediaItemType | BrowseFolder]:
-        """Show the next chunk of a paginated audios block («Ещё треки <consumed>»)."""
-        target = self._resolve_target_section(digest, requested_url)
-        if target is None:
-            return []
-        items: list[MediaItemType | BrowseFolder] = []
-        seen_ids: set[str] = set()
-        paginated_no = 0
-        for block in target.get("blocks", []):
-            if block.get("data_type") != "music_audios" or not block.get("next_from"):
-                continue
-            paginated_no += 1
-            if paginated_no != block_no:
-                continue
-            tracks, chain_pos, has_more = await self._walk_block_audios(
-                block, digest, skip=skip, limit=_MAX_AGGREGATED_TRACKS, seen_ids=seen_ids
-            )
-            items.extend(tracks)
-            if has_more:
-                seg = f"Ещё треки {chain_pos}" if block_no == 1 else f"Ещё треки {chain_pos}-{block_no}"
-                items.append(self._catalog_folder(f"more:{seg}", seg, f"{current_path}/{seg}"))
-            break
-        return items
-
     async def _render_catalog_blocks(
         self, blocks: list[dict], digest: dict, current_path: str
     ) -> Sequence[MediaItemType | BrowseFolder]:
-        """Render catalog blocks (of a digest or a block-items page) into browse items."""
+        """Render catalog blocks (of a digest or a block-items page) into browse items.
+
+        MA server >= 2.11 caches the full listing and serves sort/search/paging
+        itself, so paginated block chains are folded to the end (no «Ещё треки»
+        continuation folders anymore).
+        """
         items: list[MediaItemType | BrowseFolder] = []
-        continuation: list[BrowseFolder] = []
         seen_ids: set[str] = set()
-        budget = _MAX_AGGREGATED_TRACKS
-        paginated_no = 0
         for block in blocks:
             data_type = block.get("data_type")
             if data_type == "links":
@@ -324,24 +291,8 @@ class CatalogBrowseMixin(ProviderContract):
                             self._parse_vk_collection(VKPlaylist.from_json(entry), MediaType.PLAYLIST)
                         )
             elif data_type == "music_audios":
-                is_paginated = bool(block.get("next_from"))
-                if is_paginated:
-                    paginated_no += 1
-                if budget > 0:
-                    tracks, chain_pos, has_more = await self._walk_block_audios(
-                        block, digest, skip=0, limit=budget, seen_ids=seen_ids
-                    )
-                    budget -= len(tracks)
-                    items.extend(tracks)
-                    if has_more:
-                        seg = (
-                            f"Ещё треки {chain_pos}"
-                            if paginated_no == 1
-                            else f"Ещё треки {chain_pos}-{paginated_no}"
-                        )
-                        continuation.append(
-                            self._catalog_folder(f"more:{seg}", seg, f"{current_path}/{seg}")
-                        )
+                tracks, _, _ = await self._walk_block_audios(block, digest, seen_ids=seen_ids)
+                items.extend(tracks)
             elif data_type == "audio_books":
                 books_pool = digest.get("audio_books", [])
                 for book_id in block.get("audio_book_ids", []):
@@ -351,7 +302,7 @@ class CatalogBrowseMixin(ProviderContract):
                     if entry is None or not entry.get("chapters"):
                         # books without resolvable chapters cannot be played
                         continue
-                    self._book_cache[str(book_id)] = entry
+                    self._cache_book(entry)
                     items.append(self._parse_book_playlist(entry))
             elif data_type == "podcasts":
                 podcasts_pool = digest.get("podcasts", [])
@@ -368,8 +319,6 @@ class CatalogBrowseMixin(ProviderContract):
                         continue
                     self._podcast_cache[str(entry["owner_id"])] = entry
                     items.append(self._parse_podcast_playlist(entry))
-        # continuation folders always go to the very end of the listing
-        items.extend(continuation)
         return items
 
     async def _render_catalog_digest(
