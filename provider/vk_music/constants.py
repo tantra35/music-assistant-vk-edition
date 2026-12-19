@@ -38,6 +38,10 @@ SUPPORTED_FEATURES = {
     # become real Audiobook items (chapters in metadata, whole-book
     # MultiPartPath stream); MA itself tracks resume position/fully_played
     ProviderFeature.LIBRARY_AUDIOBOOKS,
+    # VK → MA podcasts: the user's VK podcast subscriptions become real
+    # Podcast items (episodes as PodcastEpisode items with resume/played
+    # tracked server-side by MA)
+    ProviderFeature.LIBRARY_PODCASTS,
 }
 
 # VK catalog.getAudio understands only ?section=... links; ?catalog=...,

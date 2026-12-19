@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, cast
 
 from music_assistant.constants import (
     CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
+    CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
     CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
     CONF_ENTRY_LIBRARY_SYNC_TRACKS,
 )
@@ -108,6 +109,7 @@ class VKMusicProvider(
             CONF_ENTRY_LIBRARY_SYNC_TRACKS,
             CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
             CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
+            CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
             ConfigEntry(
                 key=CONF_MAX_CONCURRENT_STREAMS,
                 type=ConfigEntryType.INTEGER,

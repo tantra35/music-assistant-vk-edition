@@ -8,9 +8,12 @@ from music_assistant_models.enums import ImageType
 from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import (
     Audiobook,
+    ItemMapping,
     MediaItemChapter,
     MediaItemImage,
     Playlist,
+    Podcast,
+    PodcastEpisode,
     Track,
     UniqueList,
 )
@@ -21,6 +24,9 @@ from .vendor.vkpymusic.vk_api.vk_api_request_builder import VkApiRequestBuilder
 
 AUDIOBOOKS_FAVORITES_URL = (
     "https://vk.com/audio?section=audiobooks_favorites&block=audiobooks_favorites"
+)
+PODCAST_SUBSCRIPTIONS_URL = (
+    "https://vk.com/audio?section=podcasts_subscriptions&block=subscriptions"
 )
 
 
@@ -265,6 +271,207 @@ class BooksPodcastsMixin(ProviderContract):
                     self._clean_title(raw.get("title")),
                 )
         return await self._parse_raw_audios(raw_items)
+
+    # ------------------------------------------------------------------
+    # Library podcasts (MA >= 2.11, ProviderFeature.LIBRARY_PODCASTS)
+    # ------------------------------------------------------------------
+
+    async def _fetch_podcast_subscriptions(self) -> list[dict]:
+        """Return the raw podcast entries of the user's VK subscriptions."""
+        try:
+            digest = await self._catalog_digest(PODCAST_SUBSCRIPTIONS_URL)
+        except Exception:
+            return []
+        entries = []
+        for p in digest.get("podcasts", []):
+            if p.get("owner_id"):
+                self._podcast_cache[str(p["owner_id"])] = p
+                entries.append(p)
+        return entries
+
+    def _best_thumb_url(self, thumbs: list) -> str | None:
+        """Largest src from a podcast thumbs list (nested thumbs[].sizes[])."""
+        best = None
+        for thumb in thumbs:
+            for size in thumb.get("sizes", []):
+                if size.get("src") and (best is None or (size.get("width") or 0) > (best.get("width") or 0)):
+                    best = size
+        return str(best["src"]) if best else None
+
+    async def _podcast_call(self, method: str, params: dict) -> dict:
+        """Call a podcasts.* VK method and return the raw response payload."""
+        data = await self._request_data(
+            VkApiRequestBuilder.build_from_base_request(method="get", url=method, params=params)
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def _podcast_show_name(self, owner_id: str) -> str:
+        """Best-effort show title (podcast_title from the subscriptions digest)."""
+        entry = self._podcast_cache.get(owner_id) or {}
+        return self._clean_title(entry.get("podcast_title")) or f"Подкаст {owner_id}"
+
+    def _parse_podcast_item(
+        self,
+        owner_id: str,
+        name: str,
+        cover_url: str | None = None,
+        description: str | None = None,
+        total_episodes: int | None = None,
+    ) -> Podcast:
+        """Build a real MA Podcast item for a VK show (podcast:<owner_id>)."""
+        item_id = f"podcast:{owner_id}"
+        podcast = Podcast(
+            item_id=item_id,
+            provider=self.instance_id,
+            name=name,
+            total_episodes=total_episodes,
+            provider_mappings=self._mapping(item_id),
+        )
+        if cover_url:
+            podcast.metadata.images = UniqueList(
+                [
+                    MediaItemImage(
+                        type=ImageType.THUMB,
+                        path=str(cover_url),
+                        provider=self.instance_id,
+                        remotely_accessible=True,
+                    )
+                ]
+            )
+        if description:
+            podcast.metadata.description = description
+        return podcast
+
+    async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
+        """Yield the user's VK podcast subscriptions as library items."""
+        for entry in await self._fetch_podcast_subscriptions():
+            owner_id = str(entry["owner_id"])
+            name = self._clean_title(entry.get("podcast_title"))
+            if not name:
+                continue
+            episodes = await self._podcast_episode_raw_items(owner_id)
+            yield self._parse_podcast_item(
+                owner_id, name, self._best_thumb_url(entry.get("thumbs") or []),
+                total_episodes=len(episodes) or None,
+            )
+
+    async def get_podcast(self, prov_podcast_id: str) -> Podcast:
+        """Get full podcast show details (name/cover/description/episode count)."""
+        owner_id = prov_podcast_id.removeprefix("podcast:")
+        name = await self._podcast_show_name(owner_id)
+        description = None
+        cover_url = None
+        try:
+            info = await self._podcast_call("podcasts.getGroupInfo", {"owner_id": owner_id})
+        except VkApiException as err:
+            self.logger.debug("podcasts.getGroupInfo failed for %s: %s", owner_id, err)
+            info = {}
+        if info:
+            name = self._clean_title(info.get("name")) or name
+            description = self._clean_title(info.get("podcast_description"))
+            cover_url = self._best_image_url((info.get("podcast_cover") or {}).get("sizes") or [])
+        episodes = await self._podcast_episode_raw_items(owner_id)
+        return self._parse_podcast_item(
+            owner_id, name, cover_url or None, description, len(episodes) or None
+        )
+
+    async def _podcast_episode_raw_items(self, owner_id: str) -> list[dict]:
+        """Fetch all episodes of a show (podcasts.getEpisodes, offset-paged)."""
+        raw_items: list[dict] = []
+        seen: set[str] = set()
+        offset = 0
+        while True:
+            try:
+                data = await self._podcast_call(
+                    "podcasts.getEpisodes",
+                    {"owner_id": owner_id, "count": 100, "offset": offset},
+                )
+            except VkApiException as err:
+                self.logger.debug("podcasts.getEpisodes failed for %s: %s", owner_id, err)
+                break
+            page = [i for i in data.get("items", []) if isinstance(i, dict)]
+            fresh = [
+                i
+                for i in page
+                if str(i.get("owner_id")) + "_" + str(i.get("id")) not in seen
+            ]
+            if not fresh:
+                break
+            for i in fresh:
+                seen.add(str(i.get("owner_id")) + "_" + str(i.get("id")))
+                if i.get("url"):
+                    # not served by audio.getById on this token surface: keep
+                    # the fresh signed url for playback
+                    self._episode_cache[f"{i['owner_id']}_{i['id']}"] = (
+                        str(i["url"]),
+                        time.time(),
+                        self._clean_title(i.get("title")),
+                    )
+            raw_items.extend(fresh)
+            if len(page) < 100:
+                break
+            offset += len(page)
+        return raw_items
+
+    def _parse_podcast_episode(
+        self,
+        raw: dict,
+        podcast_mapping: ItemMapping,
+        position: int,
+    ) -> PodcastEpisode:
+        """Build a PodcastEpisode from a podcasts.getEpisodes audio object."""
+        item_id = f"{raw['owner_id']}_{raw['id']}"
+        episode = PodcastEpisode(
+            item_id=item_id,
+            provider=self.instance_id,
+            name=self._clean_title(raw.get("title")) or f"Эпизод {raw.get('id')}",
+            podcast=podcast_mapping,
+            position=position,
+            duration=max(0, int(raw.get("duration") or 0)),
+            provider_mappings=self._mapping(item_id),
+        )
+        if cover := self._best_thumb_url(raw.get("thumbs") or []):
+            episode.metadata.images = UniqueList(
+                [
+                    MediaItemImage(
+                        type=ImageType.THUMB,
+                        path=cover,
+                        provider=self.instance_id,
+                        remotely_accessible=True,
+                    )
+                ]
+            )
+        return episode
+
+    async def get_podcast_episodes(
+        self, prov_podcast_id: str
+    ) -> AsyncGenerator[PodcastEpisode]:
+        """Yield the episodes of a VK show as PodcastEpisode items."""
+        owner_id = prov_podcast_id.removeprefix("podcast:")
+        show_name = await self._podcast_show_name(owner_id)
+        mapping = ItemMapping(
+            item_id=prov_podcast_id, provider=self.instance_id, name=show_name
+        )
+        for position, raw in enumerate(
+            await self._podcast_episode_raw_items(owner_id), start=1
+        ):
+            yield self._parse_podcast_episode(raw, mapping, position)
+
+    async def get_podcast_episode(self, prov_episode_id: str) -> PodcastEpisode:
+        """Get a single episode's details (walks its show's episode list)."""
+        owner_id, separator, _episode_id = prov_episode_id.partition("_")
+        if not separator or not owner_id.startswith("-"):
+            raise MediaNotFoundError(f"Invalid VK podcast episode id: {prov_episode_id}")
+        show_name = await self._podcast_show_name(owner_id)
+        mapping = ItemMapping(
+            item_id=f"podcast:{owner_id}", provider=self.instance_id, name=show_name
+        )
+        for position, raw in enumerate(
+            await self._podcast_episode_raw_items(owner_id), start=1
+        ):
+            if str(raw.get("owner_id")) + "_" + str(raw.get("id")) == prov_episode_id:
+                return self._parse_podcast_episode(raw, mapping, position)
+        raise MediaNotFoundError(f"VK podcast episode not found: {prov_episode_id}")
 
     def _render_book_chapters(self, book: dict) -> list[Track]:
         """Render audiobook chapters as tracks and cache their stream urls."""
