@@ -97,7 +97,7 @@ class RecommendationsMixin(ProviderContract):
             return []
         if prefix == "vkr_a":
             tracks, _, _ = await self._walk_block_audios(
-                block, digest, skip=0, limit=self._REC_ROW_ITEMS, seen_ids=set()
+                block, digest, set(), self._REC_ROW_ITEMS
             )
             return tracks
         # playlists row
