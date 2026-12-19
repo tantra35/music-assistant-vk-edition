@@ -20,6 +20,7 @@ from music_assistant_models.enums import MediaType
 from music_assistant_models.media_items import (
     Album,
     Artist,
+    Audiobook,
     ItemMapping,
     Playlist,
     ProviderMapping,
@@ -40,6 +41,8 @@ class ProviderContract(_ProviderBase):
     logger: Logger
     _service: Service
     _book_cache: dict[str, dict]
+    # book_id -> time when the raw dict (and its signed chapter urls) were fetched
+    _book_cache_at: dict[str, float]
     _podcast_cache: dict[str, dict]
     _episode_cache: dict[str, tuple[str, float, str]]
     _chapter_cache: dict[str, tuple[str, int, str, float]]
@@ -102,10 +105,16 @@ class ProviderContract(_ProviderBase):
     async def _refresh_book(self, book_id: str) -> dict | None:
         ...
 
+    def _cache_book(self, book: dict) -> None:
+        ...
+
     async def _get_book(self, prov_playlist_id: str) -> dict:
         ...
 
     def _parse_book_playlist(self, book: dict) -> Playlist:
+        ...
+
+    def _parse_book_audiobook(self, book: dict) -> Audiobook:
         ...
 
     async def _get_podcast(self, prov_playlist_id: str) -> dict:

@@ -127,6 +127,8 @@ class VKMusicProvider(
         # book_id -> raw audiobook dict (with chapters), refreshed on each
         # browse of a section containing audio_books blocks
         self._book_cache: dict[str, dict] = {}
+        # book_id -> time the raw dict (and its signed chapter urls) was fetched
+        self._book_cache_at: dict[str, float] = {}
         # podcast owner_id -> raw show dict, refreshed on each browse of a
         # section containing podcasts blocks
         self._podcast_cache: dict[str, dict] = {}

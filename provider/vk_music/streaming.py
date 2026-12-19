@@ -6,7 +6,7 @@ import time
 from music_assistant_models.enums import ContentType, MediaType, StreamType
 from music_assistant_models.errors import LoginFailed, MediaNotFoundError
 from music_assistant_models.media_items import AudioFormat
-from music_assistant_models.streamdetails import StreamDetails
+from music_assistant_models.streamdetails import MultiPartPath, StreamDetails
 
 from .base import ProviderContract
 from .vendor.vkpymusic.vk_api import VkApiException
@@ -17,9 +17,52 @@ class StreamingMixin(ProviderContract):
 
     _STREAM_URL_TTL = 6 * 3600  # VK signed urls live well beyond this
 
+    async def _audiobook_stream_details(self, item_id: str) -> StreamDetails:
+        """Build whole-book streamdetails: one MultiPartPath per chapter.
+
+        MA's ffmpeg stitches the chapter urls into a single seekable flow and
+        maps metadata.chapters (cumulative start/end offsets) onto it, so the
+        book plays as ONE queue item with resume position and chapter seek.
+        Signed urls expire: the book dict is refreshed on a cache miss or when
+        its fetch time exceeds the TTL.
+        """
+        book_id = item_id.removeprefix("book:")
+        book = self._book_cache.get(book_id)
+        if book is None or time.time() - self._book_cache_at.get(book_id, 0) > self._STREAM_URL_TTL:
+            book = await self._refresh_book(book_id) or book
+        if book is None:
+            raise MediaNotFoundError(f"VK audiobook not found: {book_id}")
+        parts: list[MultiPartPath] = []
+        total = 0.0
+        for chapter in book.get("chapters") or []:
+            audio_file = chapter.get("audio_file") or {}
+            url = audio_file.get("url")
+            if not url:
+                continue
+            duration = max(0.0, float(audio_file.get("duration") or 0))
+            parts.append(MultiPartPath(path=str(url), duration=duration))
+            total += duration
+        if not parts:
+            raise MediaNotFoundError(f"VK audiobook has no playable chapters: {item_id}")
+        # keep the per-chapter abch: caches fresh alongside the book stream
+        self._render_book_chapters(book)
+        return StreamDetails(
+            provider=self.instance_id,
+            item_id=item_id,
+            media_type=MediaType.AUDIOBOOK,
+            audio_format=AudioFormat(content_type=ContentType.MP3),
+            stream_type=StreamType.HTTP,
+            duration=int(total) or max(0, int(book.get("duration") or 0)),
+            path=parts[0].path if len(parts) == 1 else parts,
+            can_seek=True,
+            allow_seek=True,
+        )
+
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
         """Resolve a fresh stream URL immediately before playback."""
         try:
+            if media_type == MediaType.AUDIOBOOK:
+                return await self._audiobook_stream_details(item_id)
             cached_episode = self._episode_cache.get(item_id)
             if (
                 cached_episode is not None
