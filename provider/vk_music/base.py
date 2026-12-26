@@ -129,6 +129,9 @@ class ProviderContract(_ProviderBase):
     def _best_thumb_url(self, thumbs: list) -> str | None:
         ...
 
+    async def _podcast_episode_count(self, owner_id: str) -> int | None:
+        ...
+
     def _parse_podcast_item(
         self,
         owner_id: str,

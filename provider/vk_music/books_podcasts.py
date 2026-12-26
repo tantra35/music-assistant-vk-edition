@@ -205,6 +205,32 @@ class BooksPodcastsMixin(ProviderContract):
         book = await self._get_book(prov_audiobook_id)
         return self._parse_book_audiobook(book)
 
+    async def get_library_audiobooks(self) -> AsyncGenerator[Audiobook]:
+        """Yield the user's VK audiobooks for MA's Library → Audiobooks tab.
+
+        One audiobooks_favorites digest brings every book with its chapters
+        and VK progress in a single request — no per-book or per-chapter
+        fetches. Opening a library card later calls get_audiobook(), which
+        re-checks VK with a 5-minute TTL.
+        """
+        digest = await self._catalog_digest(AUDIOBOOKS_FAVORITES_URL)
+        self._book_digest_at = time.time()
+        seen: set[str] = set()
+        for book in digest.get("audio_books", []):
+            if not book.get("id"):
+                continue
+            self._cache_book(book)
+            book_id = str(book["id"])
+            if book_id in seen or not book.get("chapters"):
+                continue
+            seen.add(book_id)
+            try:
+                yield self._parse_book_audiobook(book)
+            except Exception as err:
+                self.logger.warning(
+                    "Could not render audiobook %s for library: %s", book_id, err
+                )
+
     def _parse_podcast_playlist(self, podcast: dict) -> Playlist:
         """Render a podcast show as a playlist item (cover + title)."""
         owner_id = str(podcast.get("owner_id"))
@@ -388,6 +414,31 @@ class BooksPodcastsMixin(ProviderContract):
         return self._parse_podcast_item(
             owner_id, name, cover_url or None, description, total_episodes
         )
+
+    async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
+        """Yield the user's VK podcast subscriptions as Podcast cards for Library.
+
+        Never pages episode lists: total_episodes comes from one count=1
+        request per show (or from the warm 5-minute episode-list cache).
+        Digest fetch errors propagate so a failed sync does not wipe library
+        rows.
+        """
+        digest = await self._catalog_digest(PODCAST_SUBSCRIPTIONS_URL)
+        for entry in digest.get("podcasts", []):
+            owner_id = str(entry.get("owner_id") or "")
+            if not owner_id:
+                continue
+            self._podcast_cache[owner_id] = entry
+            name = (
+                self._clean_title(entry.get("podcast_title"))
+                or self._clean_title(entry.get("title"))
+                or f"Подкаст {owner_id}"
+            )
+            cover_url = self._best_thumb_url(entry.get("thumbs") or [])
+            total_episodes = await self._podcast_episode_count(owner_id)
+            yield self._parse_podcast_item(
+                owner_id, name, cover_url or None, None, total_episodes
+            )
 
     async def _podcast_episode_raw_items(self, owner_id: str) -> list[dict]:
         """Fetch all episodes of a show (podcasts.getEpisodes, offset-paged).

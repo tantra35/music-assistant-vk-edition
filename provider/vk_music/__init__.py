@@ -15,16 +15,19 @@ import time
 from typing import TYPE_CHECKING, cast
 
 from music_assistant.constants import (
+    CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
     CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
+    CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
     CONF_ENTRY_LIBRARY_SYNC_TRACKS,
 )
 from music_assistant.models.music_provider import (
     DEFAULT_MAX_CONCURRENT_STREAMS,
     MusicProvider,
 )
+from music_assistant_models.background_task import TaskSchedule
 from music_assistant_models.config_entries import ConfigEntry
 from music_assistant_models.errors import LoginFailed, SetupFailedError
-from music_assistant_models.enums import ConfigEntryType
+from music_assistant_models.enums import ConfigEntryType, MediaType
 from music_assistant_models.media_items import ProviderMapping
 
 from .auth import VK_CLIENT_SECRET, VK_ID_CLIENT_ID
@@ -100,12 +103,11 @@ class VKMusicProvider(
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Expose the adjustable provider settings."""
-        # Only tracks and playlists sync into library.db. Audiobooks and
-        # podcasts stay purely virtual (Browse items resolved live from VK),
-        # so neither their library_sync_* toggles nor sync tasks exist.
         return (
             CONF_ENTRY_LIBRARY_SYNC_TRACKS,
             CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
+            CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
+            CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
             ConfigEntry(
                 key=CONF_MAX_CONCURRENT_STREAMS,
                 type=ConfigEntryType.INTEGER,
@@ -181,6 +183,52 @@ class VKMusicProvider(
             await self._ensure_liked_keys()
         except Exception as err:
             self.logger.warning("Liked-keys prewarm failed: %s", err)
+        self._migrate_books_podcasts_sync_schedule()
+
+    def get_default_library_sync_schedule(self, media_type: MediaType) -> TaskSchedule:
+        """Default recurring library sync schedule for a media type.
+
+        MA's default is 12 hours, which left newly added VK books invisible
+        in Library for half a day. Books and podcasts sync hourly here; their
+        content is fetched lazily on open anyway.
+        """
+        if media_type in (MediaType.AUDIOBOOK, MediaType.PODCAST):
+            return TaskSchedule.hourly(every=1)
+        return super().get_default_library_sync_schedule(media_type)
+
+    def _migrate_books_podcasts_sync_schedule(self) -> None:
+        """One-time move of existing 12h default book/podcast tasks to 1h.
+
+        MA persists task state (`every`) and merges it over our default on
+        restart, so changing the default alone never reaches existing installs.
+        Runs once per instance (flag in config); afterwards the user's choice
+        in Settings → Tasks is respected.
+        """
+        config = getattr(getattr(self, "mass", None), "config", None)
+        if config is None:
+            return
+        try:
+            flag_key = f"core/vk_music/books_podcasts_sync_1h_migrated_{self.instance_id}"
+            if config.get(flag_key, False):
+                return
+            state_path = "core/tasks/scheduled_task_states"
+            states = config.get(state_path, {}) or {}
+            for mt in (MediaType.AUDIOBOOK, MediaType.PODCAST):
+                task_id = f"music_sync_{self.instance_id}_{mt.value}"
+                state = states.get(task_id) if isinstance(states, dict) else None
+                schedule = state.get("schedule") if isinstance(state, dict) else None
+                if (
+                    isinstance(schedule, dict)
+                    and schedule.get("type") == "hourly"
+                    and schedule.get("every") == 12
+                ):
+                    config.set(
+                        f"{state_path}/{task_id}/schedule/every", 1, immediate=True
+                    )
+                    self.logger.info("Moved library sync %s from 12h to hourly", task_id)
+            config.set(flag_key, True, immediate=True)
+        except Exception as err:
+            self.logger.warning("Could not migrate book/podcast sync schedule: %s", err)
 
     async def unload(self, is_removed: bool = False) -> None:
         """Stop the background exchange-token keeper and part proxy route."""

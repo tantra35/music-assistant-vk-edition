@@ -30,6 +30,11 @@ SUPPORTED_FEATURES = {
     # VK → MA playlists sync: the user's VK playlists become library playlists
     # (per-playlist track sync is MA's own opt-in library_sync_playlist_tracks)
     ProviderFeature.LIBRARY_PLAYLISTS,
+    # Light metadata-only library sync for books/podcasts: cards live in MA's
+    # Library (bookmarks & native progress work), chapters/episodes are pulled
+    # lazily from VK on open (schedule overridden to hourly(every=1)).
+    ProviderFeature.LIBRARY_AUDIOBOOKS,
+    ProviderFeature.LIBRARY_PODCASTS,
     # playlist hearts: unlike = audio.deletePlaylist (own playlist leaves
     # «Мои плейлисты», liked tracks inside survive), like of a foreign
     # playlist = audio.followPlaylist (a copy lands in «Мои плейлисты»)
