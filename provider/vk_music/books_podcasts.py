@@ -28,6 +28,15 @@ AUDIOBOOKS_FAVORITES_URL = (
 PODCAST_SUBSCRIPTIONS_URL = (
     "https://vk.com/audio?section=podcasts_subscriptions&block=subscriptions"
 )
+# Seconds a cached raw book dict (with its chapters) is served for details
+# without re-reading the audiobooks_favorites digest from VK.
+_BOOK_DETAILS_TTL = 5 * 60
+# Minimum seconds between audiobooks_favorites digest fetches (coalesces a
+# burst of get_audiobook / get_stream_details calls on the same refresh).
+_BOOK_DIGEST_MIN_INTERVAL = 30
+# Seconds a show's full episode list is reused across get_podcast_episodes /
+# get_podcast_episode calls (MA itself caches the rendered listing for 15 min).
+_PODCAST_EPISODES_CACHE_TTL = 5 * 60
 
 
 class BooksPodcastsMixin(ProviderContract):
@@ -69,20 +78,40 @@ class BooksPodcastsMixin(ProviderContract):
         return playlist
 
     async def _refresh_book(self, book_id: str) -> dict | None:
-        """Re-fetch the audiobooks digest to restore a book's chapters."""
+        """Re-fetch the audiobooks digest to restore a book's chapters.
+
+        Fetches are throttled by _BOOK_DIGEST_MIN_INTERVAL so opening a book
+        card and resolving its stream right after do not hit VK twice.
+        """
+        now = time.time()
+        if now - getattr(self, "_book_digest_at", 0.0) < _BOOK_DIGEST_MIN_INTERVAL:
+            return self._book_cache.get(book_id)
         try:
             digest = await self._catalog_digest(AUDIOBOOKS_FAVORITES_URL)
         except Exception:
-            return None
+            return self._book_cache.get(book_id)
+        self._book_digest_at = time.time()
         for book in digest.get("audio_books", []):
             if book.get("chapters"):
                 self._cache_book(book)
         return self._book_cache.get(book_id)
 
+    def _book_needs_refresh(self, book_id: str) -> bool:
+        """Whether the cached raw book is missing, chapter-less or stale."""
+        book = self._book_cache.get(book_id)
+        return (
+            book is None
+            or not book.get("chapters")
+            or time.time() - self._book_cache_at.get(book_id, 0) > _BOOK_DETAILS_TTL
+        )
+
     async def _get_book(self, prov_playlist_id: str) -> dict:
         """Resolve a book:<id> playlist reference to its raw audiobook dict."""
         book_id = prov_playlist_id.removeprefix("book:")
-        book = self._book_cache.get(book_id) or await self._refresh_book(book_id)
+        if self._book_needs_refresh(book_id):
+            book = await self._refresh_book(book_id)
+        else:
+            book = self._book_cache.get(book_id)
         if book is None:
             raise MediaNotFoundError(f"VK audiobook not found: {book_id}")
         return book
@@ -171,22 +200,9 @@ class BooksPodcastsMixin(ProviderContract):
             audiobook.resume_position_ms = int(duration * progress_pct / 100 * 1000)
         return audiobook
 
-    async def get_library_audiobooks(self) -> AsyncGenerator[Audiobook]:
-        """Yield «Мои аудиокниги» as library items (audiobooks_favorites digest)."""
-        digest = await self._catalog_digest(AUDIOBOOKS_FAVORITES_URL)
-        for book in digest.get("audio_books", []):
-            if not book.get("chapters"):
-                # books without embedded chapters cannot be played or streamed
-                continue
-            self._cache_book(book)
-            yield self._parse_book_audiobook(book)
-
     async def get_audiobook(self, prov_audiobook_id: str) -> Audiobook:
         """Get full audiobook details (chapters + VK listening progress)."""
-        book_id = prov_audiobook_id.removeprefix("book:")
-        book = self._book_cache.get(book_id) or await self._refresh_book(book_id)
-        if book is None:
-            raise MediaNotFoundError(f"VK audiobook not found: {book_id}")
+        book = await self._get_book(prov_audiobook_id)
         return self._parse_book_audiobook(book)
 
     def _parse_podcast_playlist(self, podcast: dict) -> Playlist:
@@ -224,15 +240,7 @@ class BooksPodcastsMixin(ProviderContract):
         owner_id = prov_playlist_id.removeprefix("podcast:")
         podcast = self._podcast_cache.get(owner_id)
         if podcast is None:
-            try:
-                digest = await self._catalog_digest(
-                    "https://vk.com/audio?section=podcasts_subscriptions&block=subscriptions"
-                )
-            except Exception:
-                digest = {}
-            for p in digest.get("podcasts", []):
-                if p.get("owner_id"):
-                    self._podcast_cache[str(p["owner_id"])] = p
+            await self._fetch_podcast_subscriptions()
             podcast = self._podcast_cache.get(owner_id)
         if podcast is None:
             raise MediaNotFoundError(f"VK podcast not found: {owner_id}")
@@ -273,7 +281,7 @@ class BooksPodcastsMixin(ProviderContract):
         return await self._parse_raw_audios(raw_items)
 
     # ------------------------------------------------------------------
-    # Library podcasts (MA >= 2.11, ProviderFeature.LIBRARY_PODCASTS)
+    # Virtual podcasts: Browse cards resolved on demand (no DB sync)
     # ------------------------------------------------------------------
 
     async def _fetch_podcast_subscriptions(self) -> list[dict]:
@@ -342,18 +350,24 @@ class BooksPodcastsMixin(ProviderContract):
             podcast.metadata.description = description
         return podcast
 
-    async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
-        """Yield the user's VK podcast subscriptions as library items."""
-        for entry in await self._fetch_podcast_subscriptions():
-            owner_id = str(entry["owner_id"])
-            name = self._clean_title(entry.get("podcast_title"))
-            if not name:
-                continue
-            episodes = await self._podcast_episode_raw_items(owner_id)
-            yield self._parse_podcast_item(
-                owner_id, name, self._best_thumb_url(entry.get("thumbs") or []),
-                total_episodes=len(episodes) or None,
+    async def _podcast_episode_count(self, owner_id: str) -> int | None:
+        """Total episode count without paging the whole show.
+
+        Reuses the cached full episode list when fresh; otherwise asks VK
+        for count=1 and reads the list envelope's `count` field.
+        """
+        cached = getattr(self, "_podcast_episodes_list_cache", {}).get(owner_id)
+        if cached and time.time() - cached[0] < _PODCAST_EPISODES_CACHE_TTL:
+            return len(cached[1]) or None
+        try:
+            data = await self._podcast_call(
+                "podcasts.getEpisodes", {"owner_id": owner_id, "count": 1}
             )
+        except VkApiException as err:
+            self.logger.debug("podcasts.getEpisodes count failed for %s: %s", owner_id, err)
+            return None
+        count = data.get("count")
+        return int(count) if isinstance(count, (int, float)) else None
 
     async def get_podcast(self, prov_podcast_id: str) -> Podcast:
         """Get full podcast show details (name/cover/description/episode count)."""
@@ -370,13 +384,23 @@ class BooksPodcastsMixin(ProviderContract):
             name = self._clean_title(info.get("name")) or name
             description = self._clean_title(info.get("podcast_description"))
             cover_url = self._best_image_url((info.get("podcast_cover") or {}).get("sizes") or [])
-        episodes = await self._podcast_episode_raw_items(owner_id)
+        total_episodes = await self._podcast_episode_count(owner_id)
         return self._parse_podcast_item(
-            owner_id, name, cover_url or None, description, len(episodes) or None
+            owner_id, name, cover_url or None, description, total_episodes
         )
 
     async def _podcast_episode_raw_items(self, owner_id: str) -> list[dict]:
-        """Fetch all episodes of a show (podcasts.getEpisodes, offset-paged)."""
+        """Fetch all episodes of a show (podcasts.getEpisodes, offset-paged).
+
+        Cached for _PODCAST_EPISODES_CACHE_TTL seconds per show so listing +
+        per-episode detail lookups share one VK walk.
+        """
+        cache = getattr(self, "_podcast_episodes_list_cache", None)
+        if cache is None:
+            cache = self._podcast_episodes_list_cache = {}
+        cached = cache.get(owner_id)
+        if cached and time.time() - cached[0] < _PODCAST_EPISODES_CACHE_TTL:
+            return cached[1]
         raw_items: list[dict] = []
         seen: set[str] = set()
         offset = 0
@@ -411,6 +435,7 @@ class BooksPodcastsMixin(ProviderContract):
             if len(page) < 100:
                 break
             offset += len(page)
+        cache[owner_id] = (time.time(), raw_items)
         return raw_items
 
     def _parse_podcast_episode(

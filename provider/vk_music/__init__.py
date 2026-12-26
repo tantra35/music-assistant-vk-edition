@@ -15,8 +15,6 @@ import time
 from typing import TYPE_CHECKING, cast
 
 from music_assistant.constants import (
-    CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
-    CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
     CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
     CONF_ENTRY_LIBRARY_SYNC_TRACKS,
 )
@@ -102,14 +100,12 @@ class VKMusicProvider(
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Expose the adjustable provider settings."""
-        # The library_sync_* entries gate the 2.11 per-provider/per-mediatype
-        # sync scheduler: without them the core schedules no library sync at
-        # all (no playlists/tracks/audiobooks ever land in the library).
+        # Only tracks and playlists sync into library.db. Audiobooks and
+        # podcasts stay purely virtual (Browse items resolved live from VK),
+        # so neither their library_sync_* toggles nor sync tasks exist.
         return (
             CONF_ENTRY_LIBRARY_SYNC_TRACKS,
             CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
-            CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
-            CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
             ConfigEntry(
                 key=CONF_MAX_CONCURRENT_STREAMS,
                 type=ConfigEntryType.INTEGER,
@@ -145,6 +141,12 @@ class VKMusicProvider(
         # podcast owner_id -> raw show dict, refreshed on each browse of a
         # section containing podcasts blocks
         self._podcast_cache: dict[str, dict] = {}
+        # podcast owner_id -> (fetched_at, raw episode dicts); short TTL so
+        # get_podcast_episodes and repeated get_podcast_episode calls share
+        # one VK walk instead of re-paging the whole show per call
+        self._podcast_episodes_list_cache: dict[str, tuple[float, list[dict]]] = {}
+        # last successful audiobooks_favorites digest fetch (throttle)
+        self._book_digest_at = 0.0
         # podcast episode item_id -> (fresh signed stream url, fetched_at)
         # (audio.getById does not serve podcast episodes on this surface)
         self._episode_cache: dict[str, tuple[str, float, str]] = {}

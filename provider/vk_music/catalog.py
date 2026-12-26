@@ -294,17 +294,14 @@ class CatalogBrowseMixin(ProviderContract):
                 tracks, _, _ = await self._walk_block_audios(block, digest, seen_ids=seen_ids)
                 items.extend(tracks)
             elif data_type == "audio_books":
-                books_pool = digest.get("audio_books", [])
-                for book_id in block.get("audio_book_ids", []):
-                    entry = next(
-                        (b for b in books_pool if str(b.get("id")) == str(book_id)), None
-                    )
-                    if entry is None or not entry.get("chapters"):
-                        # books without resolvable chapters cannot be played
-                        continue
-                    self._cache_book(entry)
-                    items.append(self._parse_book_playlist(entry))
+                # Real Audiobook items (not Playlist wrappers): MA resolves
+                # chapters and streams lazily from VK when the card is opened.
+                for entry in await self._fold_audio_books_block(block, digest):
+                    if entry.get("chapters"):
+                        self._cache_book(entry)
+                    items.append(self._parse_book_audiobook(entry))
             elif data_type == "podcasts":
+                # Real Podcast items without pre-fetching any episodes.
                 podcasts_pool = digest.get("podcasts", [])
                 for podcast_ref in block.get("podcast_items_ids", []):
                     entry = next(
@@ -317,9 +314,52 @@ class CatalogBrowseMixin(ProviderContract):
                     )
                     if entry is None or not entry.get("owner_id"):
                         continue
-                    self._podcast_cache[str(entry["owner_id"])] = entry
-                    items.append(self._parse_podcast_playlist(entry))
+                    owner_id = str(entry["owner_id"])
+                    self._podcast_cache[owner_id] = entry
+                    name = (
+                        self._clean_title(entry.get("podcast_title"))
+                        or self._clean_title(entry.get("title"))
+                        or f"Подкаст {owner_id}"
+                    )
+                    items.append(
+                        self._parse_podcast_item(
+                            owner_id, name, self._best_thumb_url(entry.get("thumbs") or [])
+                        )
+                    )
         return items
+
+    async def _fold_audio_books_block(
+        self, block: dict, digest: dict, limit: int = 1000
+    ) -> list[dict]:
+        """Collect audio_books pool entries of a block, following next_from."""
+        entries: list[dict] = []
+        seen: set[str] = set()
+        block_id = block.get("id")
+        hop_block = block
+        hop_pool = digest.get("audio_books", [])
+        while True:
+            for book_id in hop_block.get("audio_book_ids", []):
+                key = str(book_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if len(entries) >= limit:
+                    return entries
+                entry = next(
+                    (b for b in hop_pool if str(b.get("id")) == key), None
+                )
+                if entry is not None:
+                    entries.append(entry)
+            if not (block_id and hop_block.get("next_from")):
+                return entries
+            try:
+                page = await self._catalog_block_items(block_id, hop_block["next_from"])
+            except Exception as err:
+                self.logger.warning("VK audiobook block pagination stopped: %s", err)
+                return entries
+            raw_block = page.get("block")
+            hop_block = raw_block if isinstance(raw_block, dict) else {}
+            hop_pool = page.get("audio_books", [])
 
     async def _render_catalog_digest(
         self, digest: dict, requested_url: str, current_path: str

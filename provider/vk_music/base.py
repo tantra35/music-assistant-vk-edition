@@ -23,6 +23,7 @@ from music_assistant_models.media_items import (
     Audiobook,
     ItemMapping,
     Playlist,
+    Podcast,
     ProviderMapping,
     Track,
 )
@@ -44,6 +45,8 @@ class ProviderContract(_ProviderBase):
     # book_id -> time when the raw dict (and its signed chapter urls) were fetched
     _book_cache_at: dict[str, float]
     _podcast_cache: dict[str, dict]
+    _podcast_episodes_list_cache: dict[str, tuple[float, list[dict]]]
+    _book_digest_at: float
     _episode_cache: dict[str, tuple[str, float, str]]
     _chapter_cache: dict[str, tuple[str, int, str, float]]
 
@@ -121,6 +124,19 @@ class ProviderContract(_ProviderBase):
         ...
 
     def _parse_podcast_playlist(self, podcast: dict) -> Playlist:
+        ...
+
+    def _best_thumb_url(self, thumbs: list) -> str | None:
+        ...
+
+    def _parse_podcast_item(
+        self,
+        owner_id: str,
+        name: str,
+        cover_url: str | None = None,
+        description: str | None = None,
+        total_episodes: int | None = None,
+    ) -> Podcast:
         ...
 
     async def _browse_podcast_episodes(self, owner_id: str) -> list[Track]:

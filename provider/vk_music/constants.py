@@ -34,14 +34,12 @@ SUPPORTED_FEATURES = {
     # «Мои плейлисты», liked tracks inside survive), like of a foreign
     # playlist = audio.followPlaylist (a copy lands in «Мои плейлисты»)
     ProviderFeature.FAVORITE_PLAYLISTS_EDIT,
-    # VK → MA audiobooks: «Мои аудиокниги» (?section=audiobooks_favorites)
-    # become real Audiobook items (chapters in metadata, whole-book
-    # MultiPartPath stream); MA itself tracks resume position/fully_played
-    ProviderFeature.LIBRARY_AUDIOBOOKS,
-    # VK → MA podcasts: the user's VK podcast subscriptions become real
-    # Podcast items (episodes as PodcastEpisode items with resume/played
-    # tracked server-side by MA)
-    ProviderFeature.LIBRARY_PODCASTS,
+    # Virtual audiobooks & podcasts: Browse yields real Audiobook / Podcast
+    # items whose chapters/episodes are pulled live from VK when opened.
+    # LIBRARY_AUDIOBOOKS / LIBRARY_PODCASTS are deliberately NOT declared:
+    # DB library sync ran only once per 12h by default (stale new books) and
+    # made MA precache every episode of every subscribed podcast into
+    # library.db (bookmarks for library items are the trade-off we accept).
 }
 
 # VK catalog.getAudio understands only ?section=... links; ?catalog=...,
