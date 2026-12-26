@@ -181,10 +181,11 @@ class VKMusicProvider(
             self.logger.warning("Liked-keys prewarm failed: %s", err)
 
     async def unload(self, is_removed: bool = False) -> None:
-        """Stop the background exchange-token keeper."""
+        """Stop the background exchange-token keeper and part proxy route."""
         if self._exchange_keeper_task:
             self._exchange_keeper_task.cancel()
             self._exchange_keeper_task = None
+        self.unregister_ab_part_route()
         await super().unload(is_removed)
 
     async def _exchange_token_keeper(self) -> None:
