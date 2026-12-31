@@ -306,6 +306,37 @@ class BooksPodcastsMixin(ProviderContract):
                 )
         return await self._parse_raw_audios(raw_items)
 
+    async def _fetch_podcast_episode(self, item_id: str) -> tuple[str, float, str] | None:
+        """Fetch one podcast episode via podcasts.getEpisode and cache its url.
+
+        Catalog blocks yield podcast episodes as plain tracks without filling
+        _episode_cache, and audio.getById rejects episode ids (VK error 100).
+        Unlike paging podcasts.getEpisodes (first page only in
+        _browse_podcast_episodes), getEpisode finds episodes at any position
+        in shows with hundreds of episodes. Returns (url, fetched_at, title).
+        """
+        owner_id, separator, episode_id = item_id.partition("_")
+        if not separator or not owner_id.startswith("-") or not episode_id:
+            return None
+        try:
+            raw = await self._podcast_call(
+                "podcasts.getEpisode",
+                {"owner_id": owner_id, "episode_id": episode_id},
+            )
+        except VkApiException as err:
+            self.logger.debug("podcasts.getEpisode failed for %s: %s", item_id, err)
+            raw = {}
+        if raw.get("url"):
+            entry = (str(raw["url"]), time.time(), self._clean_title(raw.get("title")))
+            self._episode_cache[item_id] = entry
+            return entry
+        # fallback: walk the show's episode list (5-minute cached) in case
+        # podcasts.getEpisode did not return a playable url for this episode
+        for episode in await self._podcast_episode_raw_items(owner_id):
+            if f"{episode.get('owner_id')}_{episode.get('id')}" == item_id:
+                return self._episode_cache.get(item_id)
+        return None
+
     # ------------------------------------------------------------------
     # Virtual podcasts: Browse cards resolved on demand (no DB sync)
     # ------------------------------------------------------------------

@@ -42,12 +42,11 @@ class MediaApiMixin(ProviderContract):
             )
         cached_episode = self._episode_cache.get(prov_track_id)
         if cached_episode is None:
-            # a queue persisted before a provider restart: rebuild the episode
-            # cache from podcasts.getEpisodes
-            owner_id = prov_track_id.partition("_")[0]
-            if owner_id.startswith("-"):
-                await self._browse_podcast_episodes(owner_id)
-                cached_episode = self._episode_cache.get(prov_track_id)
+            # a queue persisted before a provider restart, or an episode
+            # played from a catalog block: fetch the single episode directly
+            # (audio.getById does not serve podcast episodes on this surface)
+            await self._fetch_podcast_episode(prov_track_id)
+            cached_episode = self._episode_cache.get(prov_track_id)
         if cached_episode is not None:
             # podcast episode: audio.getById does not serve episodes on this
             # token surface — rebuild metadata from the cached stream url

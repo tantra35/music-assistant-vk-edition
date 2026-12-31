@@ -255,28 +255,14 @@ class StreamingMixin(ProviderContract):
                 cached_episode is not None
                 and time.time() - cached_episode[1] > self._STREAM_URL_TTL
             ):
-                # signed url expired: re-fetch the show's episodes
-                await self._browse_podcast_episodes(item_id.partition("_")[0])
-                cached_episode = self._episode_cache.get(item_id)
+                # signed url expired: refresh this single episode via getEpisode
+                refreshed = await self._fetch_podcast_episode(item_id)
+                if refreshed is not None:
+                    cached_episode = refreshed
             if cached_episode is not None:
                 # podcast episode: audio.getById does not serve episodes on
-                # this token surface; reuse the url from podcasts.getEpisodes.
-                # Episode urls (/s/v1/ac/) 302-redirect to an HLS playlist.
-                url = cached_episode[0]
-                is_hls = "/s/v1/ac/" in url or "m3u8" in url
-                content_type = ContentType.try_parse(url.split("?", 1)[0]) or (
-                    ContentType.AAC if is_hls else ContentType.MP3
-                )
-                return StreamDetails(
-                    provider=self.instance_id,
-                    item_id=item_id,
-                    media_type=MediaType.TRACK,
-                    audio_format=AudioFormat(content_type=content_type),
-                    stream_type=StreamType.HLS if is_hls else StreamType.HTTP,
-                    path=url,
-                    can_seek=is_hls,
-                    allow_seek=is_hls,
-                )
+                # this token surface; reuse the url from podcasts.getEpisode.
+                return self._podcast_episode_stream_details(item_id, cached_episode[0])
             if item_id.startswith("abch:"):
                 # audiobook chapter: the signed stream url was cached when the
                 # chapter list was browsed; refresh the book on a cache miss or
@@ -311,29 +297,21 @@ class StreamingMixin(ProviderContract):
             except VkApiException as err:
                 if getattr(err, "error_code", None) in (5, 201):
                     raise LoginFailed("VK denied access to this audio; check account entitlement") from err
+                if owner.startswith("-"):
+                    # audio.getById rejects podcast episodes with VK error 100
+                    # (e.g. an episode played from a «Последние выпуски» block
+                    # whose cache entry was never populated)
+                    episode = await self._fetch_podcast_episode(item_id)
+                    if episode is not None:
+                        return self._podcast_episode_stream_details(item_id, episode[0])
                 raise
             if not songs or not songs[0].url:
                 if owner.startswith("-"):
                     # community audio that fails audio.getById may be a podcast
-                    # episode — self-heal via podcasts.getEpisodes once
-                    await self._browse_podcast_episodes(owner)
-                    episode_url = self._episode_cache.get(item_id)
-                    if episode_url:
-                        url = episode_url[0]
-                        is_hls = "/s/v1/ac/" in url or "m3u8" in url
-                        content_type = ContentType.try_parse(
-                            url.split("?", 1)[0]
-                        ) or (ContentType.AAC if is_hls else ContentType.MP3)
-                        return StreamDetails(
-                            provider=self.instance_id,
-                            item_id=item_id,
-                            media_type=MediaType.TRACK,
-                            audio_format=AudioFormat(content_type=content_type),
-                            stream_type=StreamType.HLS if is_hls else StreamType.HTTP,
-                            path=url,
-                            can_seek=is_hls,
-                            allow_seek=is_hls,
-                        )
+                    # episode — self-heal via podcasts.getEpisode once
+                    episode = await self._fetch_podcast_episode(item_id)
+                    if episode is not None:
+                        return self._podcast_episode_stream_details(item_id, episode[0])
                 raise MediaNotFoundError(f"VK did not provide an accessible stream for {item_id}")
             url = songs[0].url
             content_type = ContentType.try_parse(url.split("?", 1)[0])
@@ -359,3 +337,23 @@ class StreamingMixin(ProviderContract):
                 type(err).__name__,
             )
             raise
+
+    def _podcast_episode_stream_details(self, item_id: str, url: str) -> StreamDetails:
+        """Build HLS/HTTP StreamDetails for a resolved podcast episode url."""
+        # episode urls (/s/v1/ac/ or direct .m3u8) are HLS playlists
+        is_hls = "/s/v1/ac/" in url or "m3u8" in url
+        if is_hls:
+            # .m3u8 would otherwise parse as ContentType.UNKNOWN (truthy)
+            content_type = ContentType.AAC
+        else:
+            content_type = ContentType.try_parse(url.split("?", 1)[0]) or ContentType.MP3
+        return StreamDetails(
+            provider=self.instance_id,
+            item_id=item_id,
+            media_type=MediaType.TRACK,
+            audio_format=AudioFormat(content_type=content_type),
+            stream_type=StreamType.HLS if is_hls else StreamType.HTTP,
+            path=url,
+            can_seek=is_hls,
+            allow_seek=is_hls,
+        )

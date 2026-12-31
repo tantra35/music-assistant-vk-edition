@@ -145,6 +145,9 @@ class ProviderContract(_ProviderBase):
     async def _browse_podcast_episodes(self, owner_id: str) -> list[Track]:
         ...
 
+    async def _fetch_podcast_episode(self, item_id: str) -> tuple[str, float, str] | None:
+        ...
+
     def _render_book_chapters(self, book: dict) -> list[Track]:
         ...
 
